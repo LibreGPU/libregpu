@@ -1,49 +1,67 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * LibreGPU Vendor-Neutral Linux DRM Driver Core
- *
- * Implements DRM device registration, feature discovery, command/event rings,
- * timeline fences, and UAPI ioctls independently of GPU vendor hardware.
- * Hardware-specific MCU boot and doorbell shims implement lgpu_transport_ops.
  */
 
-#include <linux/module.h>
-#include <linux/platform_device.h>
+#include <linux/clk.h>
+#include <linux/delay.h>
 #include <linux/dma-mapping.h>
+#include <linux/interrupt.h>
 #include <linux/io.h>
-#include <linux/wait.h>
 #include <linux/jiffies.h>
+#include <linux/module.h>
+#include <linux/of.h>
+#include <linux/platform_device.h>
+#include <linux/pm_runtime.h>
+#include <linux/reset.h>
 #include <drm/drm_drv.h>
 #include <drm/drm_file.h>
-#include <drm/drm_ioctl.h>
 #include <drm/drm_gem_dma_helper.h>
+#include <drm/drm_ioctl.h>
 
 #include <libregpu/lgpu_abi.h>
 #include <libregpu/lgpu_uapi.h>
+#include "lgpu_drv.h"
 
-struct lgpu_device;
+static void lgpu_drain_events(struct lgpu_device *ldev)
+{
+	u32 head, tail;
 
-struct lgpu_transport_ops {
-	int  (*boot_mcu)(struct lgpu_device *ldev);
-	void (*ring_doorbell)(struct lgpu_device *ldev);
-	void (*ack_irq)(struct lgpu_device *ldev);
-};
+	if (!ldev->cb)
+		return;
 
-struct lgpu_device {
-	struct drm_device              drm;
-	struct device                 *dev;
-	void                          *shm_cpu;
-	dma_addr_t                     shm_dma;
-	struct lgpu_control_block     *cb;
-	struct lgpu_cmd               *cmd_ring;
-	struct lgpu_evt               *evt_ring;
-	u64                           *fences;
-	const struct lgpu_transport_ops *transport;
-	spinlock_t                     ring_lock;
-	wait_queue_head_t              evt_wq;
-	u32                            cmd_seq;
-	u64                            next_fence_val;
-};
+	head = READ_ONCE(ldev->cb->evt_head);
+	tail = READ_ONCE(ldev->cb->evt_tail);
+	dma_rmb();
+
+	while (head != tail) {
+		const struct lgpu_evt *e = &ldev->evt_ring[head & LGPU_EVT_RING_MASK];
+
+		if (e->op == LGPU_EVT_PONG) {
+			ldev->last_pong_cookie = e->arg0;
+			ldev->last_pong_seq = e->seq;
+		} else if (e->op == LGPU_EVT_FAULT) {
+			dev_err(ldev->dev, "GPU fault vm=%u engine=%u iova=0x%llx status=0x%llx\n",
+				e->vm_id, e->engine, e->arg0, e->arg1);
+		}
+		head++;
+	}
+	WRITE_ONCE(ldev->cb->evt_head, head);
+	wake_up_all(&ldev->evt_wq);
+}
+
+irqreturn_t lgpu_core_irq_handler(int irq, void *data)
+{
+	struct lgpu_device *ldev = data;
+
+	(void)irq;
+	if (ldev->transport && ldev->transport->ack_irq) {
+		if (!ldev->transport->ack_irq(ldev))
+			return IRQ_NONE;
+	}
+	lgpu_drain_events(ldev);
+	return IRQ_HANDLED;
+}
 
 static int lgpu_submit_cmd(struct lgpu_device *ldev, const struct lgpu_cmd *cmd)
 {
@@ -171,6 +189,8 @@ static int lgpu_ioctl_ping(struct drm_device *drm, void *data, struct drm_file *
 		.op   = LGPU_OP_PING,
 		.arg0 = req->cookie_in,
 	};
+	u32 prev_seq = READ_ONCE(ldev->last_pong_seq);
+	long ret;
 	int rc;
 
 	(void)file;
@@ -178,7 +198,17 @@ static int lgpu_ioctl_ping(struct drm_device *drm, void *data, struct drm_file *
 	if (rc)
 		return rc;
 
-	req->cookie_out = req->cookie_in;
+	ret = wait_event_interruptible_timeout(
+		ldev->evt_wq,
+		READ_ONCE(ldev->last_pong_seq) != prev_seq,
+		msecs_to_jiffies(500));
+	if (ret <= 0) {
+		lgpu_drain_events(ldev);
+		if (READ_ONCE(ldev->last_pong_seq) == prev_seq)
+			return ret == 0 ? -ETIMEDOUT : (int)ret;
+	}
+
+	req->cookie_out = READ_ONCE(ldev->last_pong_cookie);
 	req->status     = LGPU_OK;
 	req->heartbeat  = READ_ONCE(ldev->cb->heartbeat);
 	return 0;
@@ -203,6 +233,139 @@ static const struct drm_driver lgpu_drm_driver = {
 	.major           = 1,
 	.minor           = 0,
 };
+
+int lgpu_core_probe(struct platform_device *pdev, const struct lgpu_transport_ops *ops)
+{
+	struct device *dev = &pdev->dev;
+	struct lgpu_device *ldev;
+	struct resource *res;
+	struct clk_bulk_data *clks;
+	struct reset_control *rst;
+	int nclks, irq, ret, i;
+
+	ldev = devm_drm_dev_alloc(dev, &lgpu_drm_driver, struct lgpu_device, drm);
+	if (IS_ERR(ldev))
+		return PTR_ERR(ldev);
+
+	ldev->dev = dev;
+	ldev->transport = ops;
+	spin_lock_init(&ldev->ring_lock);
+	init_waitqueue_head(&ldev->evt_wq);
+	platform_set_drvdata(pdev, ldev);
+
+	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(40));
+	if (ret)
+		return ret;
+
+	ldev->regs = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
+	if (IS_ERR(ldev->regs))
+		return PTR_ERR(ldev->regs);
+	ldev->regs_phys = res->start;
+
+	nclks = devm_clk_bulk_get_all_enabled(dev, &clks);
+	if (nclks < 0)
+		return nclks;
+
+	rst = devm_reset_control_get_optional_shared(dev, NULL);
+	if (IS_ERR(rst))
+		return PTR_ERR(rst);
+	reset_control_deassert(rst);
+
+	pm_runtime_enable(dev);
+	ret = pm_runtime_resume_and_get(dev);
+	if (ret < 0)
+		goto err_pm;
+
+	ldev->shm_cpu = dma_alloc_coherent(dev, LGPU_SHM_TOTAL_SIZE, &ldev->shm_dma, GFP_KERNEL);
+	if (!ldev->shm_cpu) {
+		ret = -ENOMEM;
+		goto err_pm_put;
+	}
+	memset(ldev->shm_cpu, 0, LGPU_SHM_TOTAL_SIZE);
+	ldev->cb       = ldev->shm_cpu + LGPU_SHM_CTRL_OFFSET;
+	ldev->cmd_ring = ldev->shm_cpu + LGPU_SHM_CMD_OFFSET;
+	ldev->evt_ring = ldev->shm_cpu + LGPU_SHM_EVT_OFFSET;
+	ldev->fences   = ldev->shm_cpu + LGPU_SHM_FENCE_OFFSET;
+
+	irq = platform_get_irq(pdev, 0);
+	if (irq < 0) {
+		ret = irq;
+		goto err_shm;
+	}
+	ret = devm_request_irq(dev, irq, lgpu_core_irq_handler, IRQF_SHARED, "libregpu", ldev);
+	if (ret)
+		goto err_shm;
+
+	ret = ops->boot_mcu(ldev);
+	if (ret)
+		goto err_shm;
+
+	/* Wait up to 500 ms for MCU to publish ABI magic + READY state. */
+	for (i = 0; i < 500; i++) {
+		dma_rmb();
+		if (READ_ONCE(ldev->cb->magic) == LGPU_ABI_MAGIC &&
+		    READ_ONCE(ldev->cb->fw_state) == LGPU_STATE_READY)
+			break;
+		msleep(1);
+	}
+	if (READ_ONCE(ldev->cb->magic) != LGPU_ABI_MAGIC ||
+	    READ_ONCE(ldev->cb->fw_state) != LGPU_STATE_READY) {
+		dev_err(dev, "MCU boot timeout (magic=0x%08x state=%u)\n",
+			READ_ONCE(ldev->cb->magic), READ_ONCE(ldev->cb->fw_state));
+		ret = -ETIMEDOUT;
+		goto err_mcu;
+	}
+
+	lgpu_drain_events(ldev);
+	dev_info(dev, "LibreGPU v%u.%u READY: vendor=%u dev=0x%016llx engines=0x%llx features=0x%llx\n",
+		 ldev->cb->abi_major, ldev->cb->abi_minor, ldev->cb->vendor_id,
+		 ldev->cb->device_id, ldev->cb->caps_engines, ldev->cb->caps_features);
+
+	ret = drm_dev_register(&ldev->drm, 0);
+	if (ret)
+		goto err_mcu;
+
+	return 0;
+
+err_mcu:
+	if (ops->stop_mcu)
+		ops->stop_mcu(ldev);
+err_shm:
+	dma_free_coherent(dev, LGPU_SHM_TOTAL_SIZE, ldev->shm_cpu, ldev->shm_dma);
+err_pm_put:
+	pm_runtime_put_sync(dev);
+err_pm:
+	pm_runtime_disable(dev);
+	return ret;
+}
+
+void lgpu_core_remove(struct platform_device *pdev)
+{
+	struct lgpu_device *ldev = platform_get_drvdata(pdev);
+
+	drm_dev_unregister(&ldev->drm);
+	if (ldev->transport && ldev->transport->stop_mcu)
+		ldev->transport->stop_mcu(ldev);
+	if (ldev->shm_cpu)
+		dma_free_coherent(ldev->dev, LGPU_SHM_TOTAL_SIZE, ldev->shm_cpu, ldev->shm_dma);
+	pm_runtime_put_sync(ldev->dev);
+	pm_runtime_disable(ldev->dev);
+}
+
+static int lgpu_platform_probe(struct platform_device *pdev)
+{
+	return lgpu_core_probe(pdev, &lgpu_pvr_mips_transport);
+}
+
+static struct platform_driver lgpu_platform_driver = {
+	.probe  = lgpu_platform_probe,
+	.remove = lgpu_core_remove,
+	.driver = {
+		.name = "libregpu",
+	},
+};
+
+module_platform_driver(lgpu_platform_driver);
 
 MODULE_AUTHOR("LibreGPU Contributors");
 MODULE_DESCRIPTION("LibreGPU Vendor-Neutral GPU Control-Plane DRM Driver");

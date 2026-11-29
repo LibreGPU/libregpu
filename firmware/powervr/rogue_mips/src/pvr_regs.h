@@ -8,26 +8,27 @@
 
 #include <stdint.h>
 
-#define PVR_CR_BASE          0xCFA00000UL
-#define PVR_SHM_VA_BASE      0xCF000000UL
+/*
+ * Uncached kseg1 boot-remap windows (zero TLB / page-table required):
+ *   REMAP1: 0xBFC00000 (16 KB) -> firmware code + data + bss + stack
+ *   REMAP2: 0xBFC10000 (16 KB) -> LibreGPU shared control block + rings + fences
+ *   REMAP3: 0xBFC20000 (64 KB) -> GPU CR MMIO register bank
+ */
+#define PVR_SHM_VA_BASE             0xBFC10000UL
+#define PVR_CR_BASE                 0xBF800000UL
 
-/* Core power, clock, event, and IRQ registers. */
+/* Core power, event, and MIPS wrapper IRQ registers. */
 #define PVR_CR_DUST_ENABLE          0x0050U
-#define PVR_CR_MTS_INTCTX           0x0080U
-#define PVR_CR_MTS_BGCTX            0x0088U
-#define PVR_CR_MTS_INTCTX_THREAD0   0x0090U
-#define PVR_CR_MTS_BGCTX_THREAD0    0x0098U
 #define PVR_CR_EVENT_STATUS         0x0130U
 #define PVR_CR_EVENT_CLEAR          0x0138U
-#define PVR_CR_MIPS_WRAPPER_IRQ     0x0148U
+#define PVR_CR_MIPS_WRAPPER_IRQ_EN  0x08A0U
+#define PVR_CR_MIPS_WRAPPER_IRQ_ST  0x08A8U
 
 /* BIF / MMU / SLC cache control registers. */
 #define PVR_CR_BIF_CAT_BASE0        0x1200U
-#define PVR_CR_BIF_CTRL_INVAL       0x1240U
-#define PVR_CR_BIF_CTRL_INVAL_DONE  0x1248U
+#define PVR_CR_BIF_CTRL_INVAL       0x12A0U
 #define PVR_CR_BIFPM_CTRL_INVAL     0x1348U
 #define PVR_CR_SLC_CTRL_FLUSH_INVAL 0x3818U
-#define PVR_CR_SLC_STATUS1          0x3820U
 
 /* Engine kickoff & control registers. */
 #define PVR_CR_VDM_START            0x0400U
@@ -41,8 +42,9 @@
 #define PVR_EVT_CDM_FINISHED        (1U << 5)
 #define PVR_EVT_PM_3D_MEM_FREE      (1U << 8)
 
-/* SLC flush+inval bits (USC/PDS/TPU/MCU/SLC). */
-#define PVR_SLC_FLUSH_ALL           0x0000000FU
+/* BIF & SLC flush/invalidate bitmasks. */
+#define PVR_BIF_INVAL_ALL           0x0000000FU
+#define PVR_SLC_FLUSH_ALL           0x00000001U
 
 #ifdef LGPU_HOST_TEST
 void     pvr_mock_write32(uint32_t off, uint32_t val);

@@ -13,11 +13,11 @@ void lgpu_pvr_main(void)
 {
 	if (lgpu_fw_init(&g_fw_ctx, (void *)PVR_SHM_VA_BASE, &lgpu_pvr_hw_ops) != 0) {
 		for (;;)
-			__asm__ __volatile__("wait");
+			__asm__ __volatile__("nop");
 	}
 
 	for (;;) {
-		if (lgpu_fw_poll_commands(&g_fw_ctx) == 0U)
-			__asm__ __volatile__("wait");
+		(void)lgpu_fw_poll_commands(&g_fw_ctx);
+		__asm__ __volatile__("nop");
 	}
 }

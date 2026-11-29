@@ -1,4 +1,4 @@
 # SPDX-License-Identifier: GPL-2.0-only
 obj-m += libregpu.o
-libregpu-y := libregpu_drv.o
+libregpu-y := libregpu_drv.o transport/lgpu_pvr_mips.o
 ccflags-y += -I$(src)/../include

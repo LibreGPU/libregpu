@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only OR MIT */
 /*
  * Linker script for LibreGPU PowerVR Rogue MIPS firmware.
+ * Single 16 KB uncached kseg1 window mapped by REMAP1 (0xBFC00000..0xBFC03FFF).
  */
 
 OUTPUT_FORMAT("elf32-tradlittlemips")
@@ -9,38 +10,34 @@ ENTRY(_start)
 
 MEMORY
 {
-	BOOT (rx)  : ORIGIN = 0xBFC00000, LENGTH = 4K
-	CODE (rx)  : ORIGIN = 0xC0000000, LENGTH = 64K
-	DATA (rwx) : ORIGIN = 0xC0010000, LENGTH = 32K
-	STACK (rw) : ORIGIN = 0xC0018000, LENGTH = 4K
+	FW_MEM (rwx) : ORIGIN = 0xBFC00000, LENGTH = 4K
 }
 
 SECTIONS
 {
 	.boot : {
 		*(.boot)
-	} > BOOT
+	} > FW_MEM
 
 	.text : {
 		*(.text .text.*)
-	} > CODE
+	} > FW_MEM
 
 	.rodata : {
 		*(.rodata .rodata.*)
-	} > CODE
+	} > FW_MEM
 
 	.data : {
 		*(.data .data.*)
-	} > DATA
+	} > FW_MEM
 
 	.bss (NOLOAD) : {
+		. = ALIGN(4);
 		_bss_start = .;
 		*(.bss .bss.* COMMON)
+		. = ALIGN(4);
 		_bss_end = .;
-	} > DATA
+	} > FW_MEM
 
-	.stack (NOLOAD) : {
-		. = ORIGIN(STACK) + LENGTH(STACK);
-		_stack_top = .;
-	} > STACK
+	_stack_top = ORIGIN(FW_MEM) + LENGTH(FW_MEM) - 8;
 }

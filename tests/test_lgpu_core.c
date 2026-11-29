@@ -40,12 +40,13 @@ void pvr_mock_write32(uint32_t off, uint32_t val)
 	assert(off < sizeof(mock_regs));
 	mock_regs[off / 4] = val;
 
-	if (off == PVR_CR_BIF_CTRL_INVAL) {
-		mock_tlb_invals++;
-		mock_regs[PVR_CR_BIF_CTRL_INVAL_DONE / 4] = 1U;
+	if (off == PVR_CR_BIF_CTRL_INVAL || off == PVR_CR_BIFPM_CTRL_INVAL) {
+		if (off == PVR_CR_BIF_CTRL_INVAL)
+			mock_tlb_invals++;
+		mock_regs[off / 4] = 0U;
 	} else if (off == PVR_CR_SLC_CTRL_FLUSH_INVAL) {
 		mock_slc_flushes++;
-		mock_regs[PVR_CR_SLC_STATUS1 / 4] = 1U;
+		mock_regs[off / 4] = 0U;
 	} else if (off == PVR_CR_CDM_START && val == 1U) {
 		mock_cdm_kicks++;
 		mock_regs[PVR_CR_EVENT_STATUS / 4] |= PVR_EVT_CDM_FINISHED;
@@ -57,7 +58,7 @@ void pvr_mock_write32(uint32_t off, uint32_t val)
 		mock_regs[PVR_CR_EVENT_STATUS / 4] |= PVR_EVT_PIXELBE_END;
 	} else if (off == PVR_CR_EVENT_CLEAR) {
 		mock_regs[PVR_CR_EVENT_STATUS / 4] &= ~val;
-	} else if (off == PVR_CR_MIPS_WRAPPER_IRQ && val == 1U) {
+	} else if (off == PVR_CR_MIPS_WRAPPER_IRQ_ST && val == 1U) {
 		mock_irq_count++;
 	}
 }

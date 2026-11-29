@@ -47,6 +47,17 @@ static int pvr_poll_set(uint32_t reg, uint32_t mask)
 	return -(int)LGPU_ERR_TIMEOUT;
 }
 
+static int pvr_poll_zero(uint32_t reg, uint32_t mask)
+{
+	uint32_t i;
+
+	for (i = 0U; i < PVR_POLL_MAX_ITERS; i++) {
+		if ((pvr_cr_read32(reg) & mask) == 0U)
+			return 0;
+	}
+	return -(int)LGPU_ERR_TIMEOUT;
+}
+
 static int pvr_find_slot(uint16_t vm_id)
 {
 	uint32_t i;
@@ -60,9 +71,10 @@ static int pvr_find_slot(uint16_t vm_id)
 
 static void pvr_tlb_inval_all(void)
 {
-	pvr_cr_write32(PVR_CR_BIF_CTRL_INVAL, 0x0000000FU);
-	pvr_cr_write32(PVR_CR_BIFPM_CTRL_INVAL, 0x0000000FU);
-	(void)pvr_poll_set(PVR_CR_BIF_CTRL_INVAL_DONE, 1U);
+	pvr_cr_write32(PVR_CR_BIF_CTRL_INVAL, PVR_BIF_INVAL_ALL);
+	(void)pvr_poll_zero(PVR_CR_BIF_CTRL_INVAL, PVR_BIF_INVAL_ALL);
+	pvr_cr_write32(PVR_CR_BIFPM_CTRL_INVAL, PVR_BIF_INVAL_ALL);
+	(void)pvr_poll_zero(PVR_CR_BIFPM_CTRL_INVAL, PVR_BIF_INVAL_ALL);
 }
 
 static void pvr_slc_flush_inval(uint32_t engine)
@@ -70,7 +82,7 @@ static void pvr_slc_flush_inval(uint32_t engine)
 	(void)engine;
 	pvr_mem_barrier();
 	pvr_cr_write32(PVR_CR_SLC_CTRL_FLUSH_INVAL, PVR_SLC_FLUSH_ALL);
-	(void)pvr_poll_set(PVR_CR_SLC_STATUS1, 1U);
+	(void)pvr_poll_zero(PVR_CR_SLC_CTRL_FLUSH_INVAL, PVR_SLC_FLUSH_ALL);
 	pvr_mem_barrier();
 }
 
@@ -84,7 +96,8 @@ static int pvr_hw_init(volatile struct lgpu_control_block *cb)
 		pvr_slots[i].pgd_pa = 0ULL;
 	}
 
-	/* Enable USC dust cluster(s) and flush MMU + SLC. */
+	/* Enable host IRQ delivery, USC dust cluster(s), and flush MMU + SLC. */
+	pvr_cr_write32(PVR_CR_MIPS_WRAPPER_IRQ_EN, 1U);
 	pvr_cr_write32(PVR_CR_DUST_ENABLE, (1U << LGPU_PVR_NUM_CLUSTERS) - 1U);
 	pvr_tlb_inval_all();
 	pvr_slc_flush_inval(LGPU_ENGINE_NONE);
@@ -269,7 +282,7 @@ static int pvr_power_ctrl(uint16_t pwr_op)
 
 static void pvr_signal_host_irq(void)
 {
-	pvr_cr_write32(PVR_CR_MIPS_WRAPPER_IRQ, 1U);
+	pvr_cr_write32(PVR_CR_MIPS_WRAPPER_IRQ_ST, 1U);
 }
 
 const struct lgpu_hw_ops lgpu_pvr_hw_ops = {

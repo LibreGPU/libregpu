@@ -10,6 +10,7 @@ include $(TGT_DIR)/$(TARGET).mk
 
 CC      := mipsel-linux-gnu-gcc
 LD      := mipsel-linux-gnu-ld
+OBJCOPY := mipsel-linux-gnu-objcopy
 HOSTCC  := gcc
 
 INC_DIR := ../../../../include
@@ -45,10 +46,11 @@ LDFLAGS := -EL -nostdlib --gc-sections -T lgpu_rogue_mips.ld
 
 OBJS := pvr_boot.o lgpu_core.o pvr_backend.o pvr_main.o
 ELF  := $(TARGET_ELF)
+BIN  := $(basename $(TARGET_ELF)).bin
 
 .PHONY: all all-targets clean
 
-all: $(ELF)
+all: $(ELF) $(BIN)
 
 all-targets:
 	@for t in $(ALL_TARGETS); do \
@@ -70,5 +72,8 @@ pvr_main.o: $(SRC_DIR)/pvr_main.c $(SRC_DIR)/pvr_backend.h $(SRC_DIR)/pvr_regs.h
 $(ELF): $(OBJS) lgpu_rogue_mips.ld
 	$(LD) $(LDFLAGS) $(OBJS) -o $@
 
+$(BIN): $(ELF)
+	$(OBJCOPY) -O binary $< $@
+
 clean:
-	rm -f $(OBJS) libregpu_rogue_*.elf
+	rm -f $(OBJS) libregpu_rogue_*.elf libregpu_rogue_*.bin
