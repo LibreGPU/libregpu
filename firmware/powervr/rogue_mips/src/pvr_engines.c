@@ -9,8 +9,8 @@
 #include "pvr_regs.h"
 
 #define PVR_ENG_POLL_MAX         100000U
-#define PVR_SLC_FLUSH_DM_PIXEL   0x00000002U
-#define PVR_SLC_FLUSH_DM_VERTEX  0x00000004U
+#define PVR_SLC_FLUSH_DM_VERTEX  0x00000002U
+#define PVR_SLC_FLUSH_DM_PIXEL   0x00000004U
 #define PVR_SLC_FLUSH_DM_COMPUTE 0x00000008U
 
 struct pvr_pm_ctx_regs {
@@ -138,10 +138,10 @@ static void eng_flush_caches(uint32_t slc_mask)
 	pvr_cr_write32(PVR_CR_PDS_CACHE_INVAL, 1U);
 	pvr_cr_write32(PVR_CR_TPU_CACHE_INVAL, 1U);
 	pvr_mem_barrier();
-	/* Flush MCU (L1) + SLC (L2) to DRAM so CPU reads see GPU writes. */
-	pvr_cr_write32(0x0050U, 1U); /* CR_MCU_CACHE_FLUSH_INVAL */
-	pvr_cr_write32(PVR_CR_SLC_CTRL_FLUSH_INVAL, slc_mask | 1U);
-	(void)eng_poll32_zero(0x3820U, 1U); /* CR_SLC_STATUS0_FLUSH_INVAL_PENDING */
+	if ((slc_mask & PVR_SLC_FLUSH_DM_PIXEL) != 0U)
+		pvr_cr_write32(0x0050U, 1U); /* CR_MCU_CACHE_FLUSH_INVAL */
+	pvr_cr_write32(PVR_CR_SLC_CTRL_FLUSH_INVAL, slc_mask);
+	(void)eng_poll32_zero(0x3820U, 0x04U); /* CR_SLC_STATUS0_FLUSH_INVAL_PENDING_EN */
 	pvr_mem_barrier();
 }
 
