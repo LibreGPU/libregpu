@@ -5,23 +5,79 @@
 
 #include <linux/clk.h>
 #include <linux/delay.h>
+#include <linux/dma-fence.h>
+#include <linux/dma-fence-chain.h>
 #include <linux/dma-mapping.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/jiffies.h>
+#include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/reset.h>
+#include <linux/slab.h>
 #include <drm/drm_drv.h>
 #include <drm/drm_file.h>
+#include <drm/drm_gem.h>
 #include <drm/drm_gem_dma_helper.h>
 #include <drm/drm_ioctl.h>
+#include <drm/drm_syncobj.h>
+#include <drm/drm_vma_manager.h>
 
 #include <libregpu/lgpu_abi.h>
 #include <libregpu/lgpu_uapi.h>
 #include "lgpu_drv.h"
+
+static const char *lgpu_fence_get_driver_name(struct dma_fence *fence)
+{
+	(void)fence;
+	return "libregpu";
+}
+
+static const char *lgpu_fence_get_timeline_name(struct dma_fence *fence)
+{
+	(void)fence;
+	return "libregpu-timeline";
+}
+
+static bool lgpu_fence_signaled(struct dma_fence *fence)
+{
+	struct lgpu_fence *lf = container_of(fence, struct lgpu_fence, base);
+	struct lgpu_device *ldev = lf->ldev;
+
+	if (!ldev->fences || lf->fence_id >= LGPU_MAX_FENCES)
+		return false;
+
+	return READ_ONCE(ldev->fences[lf->fence_id]) >= fence->seqno;
+}
+
+static const struct dma_fence_ops lgpu_fence_ops = {
+	.get_driver_name   = lgpu_fence_get_driver_name,
+	.get_timeline_name = lgpu_fence_get_timeline_name,
+	.signaled          = lgpu_fence_signaled,
+};
+
+static void lgpu_signal_fences(struct lgpu_device *ldev)
+{
+	struct lgpu_fence *lf, *tmp;
+	unsigned long flags;
+
+	if (!ldev->fences)
+		return;
+
+	spin_lock_irqsave(&ldev->ring_lock, flags);
+	list_for_each_entry_safe(lf, tmp, &ldev->pending_fences, link) {
+		if (lf->fence_id < LGPU_MAX_FENCES &&
+		    READ_ONCE(ldev->fences[lf->fence_id]) >= lf->base.seqno) {
+			list_del_init(&lf->link);
+			dma_fence_signal_locked(&lf->base);
+			dma_fence_put(&lf->base);
+		}
+	}
+	spin_unlock_irqrestore(&ldev->ring_lock, flags);
+}
 
 static void lgpu_drain_events(struct lgpu_device *ldev)
 {
@@ -47,6 +103,7 @@ static void lgpu_drain_events(struct lgpu_device *ldev)
 		head++;
 	}
 	WRITE_ONCE(ldev->cb->evt_head, head);
+	lgpu_signal_fences(ldev);
 	wake_up_all(&ldev->evt_wq);
 }
 
@@ -114,16 +171,93 @@ static int lgpu_ioctl_get_info(struct drm_device *drm, void *data, struct drm_fi
 	return 0;
 }
 
+static int lgpu_ioctl_bo_create(struct drm_device *drm, void *data, struct drm_file *file)
+{
+	struct drm_lgpu_bo_create *req = data;
+	struct drm_gem_dma_object *dma_obj;
+	size_t size;
+	int ret;
+
+	if (!req->size || req->flags)
+		return -EINVAL;
+
+	size = PAGE_ALIGN(req->size);
+	if (!size)
+		return -EINVAL;
+
+	dma_obj = drm_gem_dma_create(drm, size);
+	if (IS_ERR(dma_obj))
+		return PTR_ERR(dma_obj);
+
+	ret = drm_gem_handle_create(file, &dma_obj->base, &req->handle);
+	drm_gem_object_put(&dma_obj->base);
+	if (ret)
+		return ret;
+
+	req->size = size;
+	return 0;
+}
+
+static int lgpu_ioctl_bo_mmap_offset(struct drm_device *drm, void *data, struct drm_file *file)
+{
+	struct drm_lgpu_bo_mmap_offset *req = data;
+	struct drm_gem_object *obj;
+	int ret;
+
+	(void)drm;
+	if (req->pad)
+		return -EINVAL;
+
+	obj = drm_gem_object_lookup(file, req->handle);
+	if (!obj)
+		return -ENOENT;
+
+	ret = drm_gem_create_mmap_offset(obj);
+	if (!ret)
+		req->offset = drm_vma_node_offset_addr(&obj->vma_node);
+
+	drm_gem_object_put(obj);
+	return ret;
+}
+
+static int lgpu_ioctl_bo_madvise(struct drm_device *drm, void *data, struct drm_file *file)
+{
+	struct drm_lgpu_bo_madvise *req = data;
+	struct drm_gem_object *obj;
+
+	(void)drm;
+	if (req->pad)
+		return -EINVAL;
+	if (req->madv != LGPU_MADV_WILLNEED && req->madv != LGPU_MADV_DONTNEED)
+		return -EINVAL;
+
+	obj = drm_gem_object_lookup(file, req->handle);
+	if (!obj)
+		return -ENOENT;
+
+	req->retained = 1U;
+	drm_gem_object_put(obj);
+	return 0;
+}
+
 static int lgpu_ioctl_submit(struct drm_device *drm, void *data, struct drm_file *file)
 {
 	struct lgpu_device *ldev = container_of(drm, struct lgpu_device, drm);
 	struct drm_lgpu_submit *req = data;
+	struct drm_syncobj *out_syncobj = NULL;
+	struct dma_fence_chain *chain = NULL;
+	struct lgpu_fence *lf;
 	struct lgpu_cmd cmd = { 0 };
-	u64 caps;
+	unsigned long irqflags;
+	u64 caps, fence_val;
+	u32 fence_id, tail;
+	int ret;
 
-	(void)file;
 	if (!ldev->cb)
 		return -ENODEV;
+
+	if (req->priority & ~LGPU_CMD_PRIO_MASK)
+		return -EINVAL;
 
 	caps = READ_ONCE(ldev->cb->caps_engines);
 	switch (req->engine) {
@@ -146,18 +280,94 @@ static int lgpu_ioctl_submit(struct drm_device *drm, void *data, struct drm_file
 		return -EINVAL;
 	}
 
-	req->fence_id  = 0U;
-	req->fence_val = ++ldev->next_fence_val;
-	cmd.flags      = (u16)req->flags;
-	cmd.vm_id      = 0U;
-	cmd.fence_id   = (u16)req->fence_id;
-	cmd.fence_val  = req->fence_val;
-	cmd.arg0       = req->arg0;
-	cmd.arg1       = req->arg1;
-	cmd.arg2       = req->arg2;
-	cmd.arg3       = req->arg3;
+	if (req->in_syncobj) {
+		struct dma_fence *in_fence = NULL;
+		long wait_ret;
 
-	return lgpu_submit_cmd(ldev, &cmd);
+		ret = drm_syncobj_find_fence(file, req->in_syncobj, req->in_point, 0, &in_fence);
+		if (ret)
+			return ret;
+
+		wait_ret = dma_fence_wait(in_fence, true);
+		dma_fence_put(in_fence);
+		if (wait_ret < 0)
+			return (int)wait_ret;
+	}
+
+	if (req->out_syncobj) {
+		out_syncobj = drm_syncobj_find(file, req->out_syncobj);
+		if (!out_syncobj)
+			return -ENOENT;
+		if (req->out_point) {
+			chain = dma_fence_chain_alloc();
+			if (!chain) {
+				drm_syncobj_put(out_syncobj);
+				return -ENOMEM;
+			}
+		}
+	}
+
+	lf = kzalloc(sizeof(*lf), GFP_KERNEL);
+	if (!lf) {
+		dma_fence_chain_free(chain);
+		if (out_syncobj)
+			drm_syncobj_put(out_syncobj);
+		return -ENOMEM;
+	}
+
+	fence_id  = 0U;
+	cmd.flags = (u16)((req->flags & ~LGPU_CMD_PRIO_MASK) |
+			  (req->priority & LGPU_CMD_PRIO_MASK));
+	cmd.vm_id = 0U;
+	cmd.arg0  = req->arg0;
+	cmd.arg1  = req->arg1;
+	cmd.arg2  = req->arg2;
+	cmd.arg3  = req->arg3;
+
+	spin_lock_irqsave(&ldev->ring_lock, irqflags);
+	tail = READ_ONCE(ldev->cb->cmd_tail);
+	if ((tail - READ_ONCE(ldev->cb->cmd_head)) >= LGPU_CMD_RING_ENTRIES) {
+		spin_unlock_irqrestore(&ldev->ring_lock, irqflags);
+		kfree(lf);
+		dma_fence_chain_free(chain);
+		if (out_syncobj)
+			drm_syncobj_put(out_syncobj);
+		return -EBUSY;
+	}
+
+	fence_val     = ++ldev->next_fence_val;
+	cmd.fence_id  = (u16)fence_id;
+	cmd.fence_val = fence_val;
+	cmd.seq       = ++ldev->cmd_seq;
+
+	lf->ldev     = ldev;
+	lf->fence_id = fence_id;
+	dma_fence_init(&lf->base, &lgpu_fence_ops, &ldev->ring_lock,
+		       ldev->fence_context, fence_val,
+		       BIT(DMA_FENCE_FLAG_SEQNO64_BIT));
+	dma_fence_get(&lf->base);
+	list_add_tail(&lf->link, &ldev->pending_fences);
+
+	ldev->cmd_ring[tail & LGPU_CMD_RING_MASK] = cmd;
+	dma_wmb();
+	WRITE_ONCE(ldev->cb->cmd_tail, tail + 1U);
+	spin_unlock_irqrestore(&ldev->ring_lock, irqflags);
+
+	if (ldev->transport && ldev->transport->ring_doorbell)
+		ldev->transport->ring_doorbell(ldev);
+
+	if (out_syncobj) {
+		if (chain)
+			drm_syncobj_add_point(out_syncobj, chain, &lf->base, req->out_point);
+		else
+			drm_syncobj_replace_fence(out_syncobj, &lf->base);
+		drm_syncobj_put(out_syncobj);
+	}
+	dma_fence_put(&lf->base);
+
+	req->fence_id  = fence_id;
+	req->fence_val = fence_val;
+	return 0;
 }
 
 static int lgpu_ioctl_wait_fence(struct drm_device *drm, void *data, struct drm_file *file)
@@ -174,10 +384,15 @@ static int lgpu_ioctl_wait_fence(struct drm_device *drm, void *data, struct drm_
 		ldev->evt_wq,
 		READ_ONCE(ldev->fences[req->fence_id]) >= req->fence_val,
 		nsecs_to_jiffies(req->timeout_ns));
-	if (ret == 0)
+	if (ret == 0) {
+		lgpu_drain_events(ldev);
+		if (READ_ONCE(ldev->fences[req->fence_id]) >= req->fence_val)
+			return 0;
 		return -ETIMEDOUT;
+	}
 	if (ret < 0)
 		return (int)ret;
+	lgpu_signal_fences(ldev);
 	return 0;
 }
 
@@ -215,19 +430,24 @@ static int lgpu_ioctl_ping(struct drm_device *drm, void *data, struct drm_file *
 }
 
 static const struct drm_ioctl_desc lgpu_ioctls[] = {
-	DRM_IOCTL_DEF_DRV(LGPU_GET_INFO,   lgpu_ioctl_get_info,   DRM_RENDER_ALLOW),
-	DRM_IOCTL_DEF_DRV(LGPU_SUBMIT,     lgpu_ioctl_submit,     DRM_RENDER_ALLOW),
-	DRM_IOCTL_DEF_DRV(LGPU_WAIT_FENCE, lgpu_ioctl_wait_fence, DRM_RENDER_ALLOW),
-	DRM_IOCTL_DEF_DRV(LGPU_PING,       lgpu_ioctl_ping,       DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF_DRV(LGPU_GET_INFO,       lgpu_ioctl_get_info,       DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF_DRV(LGPU_BO_CREATE,      lgpu_ioctl_bo_create,      DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF_DRV(LGPU_BO_MMAP_OFFSET, lgpu_ioctl_bo_mmap_offset, DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF_DRV(LGPU_SUBMIT,         lgpu_ioctl_submit,         DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF_DRV(LGPU_WAIT_FENCE,     lgpu_ioctl_wait_fence,     DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF_DRV(LGPU_PING,           lgpu_ioctl_ping,           DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF_DRV(LGPU_BO_MADVISE,     lgpu_ioctl_bo_madvise,     DRM_RENDER_ALLOW),
 };
 
 DEFINE_DRM_GEM_DMA_FOPS(lgpu_fops);
 
 static const struct drm_driver lgpu_drm_driver = {
-	.driver_features = DRIVER_GEM | DRIVER_RENDER,
+	.driver_features = DRIVER_GEM | DRIVER_RENDER | DRIVER_SYNCOBJ |
+			   DRIVER_SYNCOBJ_TIMELINE,
 	.ioctls          = lgpu_ioctls,
 	.num_ioctls      = ARRAY_SIZE(lgpu_ioctls),
 	.fops            = &lgpu_fops,
+	DRM_GEM_DMA_DRIVER_OPS,
 	.name            = "libregpu",
 	.desc            = "LibreGPU Vendor-Neutral DRM Driver",
 	.major           = 1,
@@ -251,6 +471,8 @@ int lgpu_core_probe(struct platform_device *pdev, const struct lgpu_transport_op
 	ldev->transport = ops;
 	spin_lock_init(&ldev->ring_lock);
 	init_waitqueue_head(&ldev->evt_wq);
+	INIT_LIST_HEAD(&ldev->pending_fences);
+	ldev->fence_context = dma_fence_context_alloc(1);
 	platform_set_drvdata(pdev, ldev);
 
 	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(40));
@@ -321,12 +543,18 @@ int lgpu_core_probe(struct platform_device *pdev, const struct lgpu_transport_op
 		 ldev->cb->abi_major, ldev->cb->abi_minor, ldev->cb->vendor_id,
 		 ldev->cb->device_id, ldev->cb->caps_engines, ldev->cb->caps_features);
 
+	pm_runtime_set_autosuspend_delay(dev, 250);
+	pm_runtime_use_autosuspend(dev);
+	pm_runtime_mark_last_busy(dev);
+
 	ret = drm_dev_register(&ldev->drm, 0);
 	if (ret)
-		goto err_mcu;
+		goto err_autosuspend;
 
 	return 0;
 
+err_autosuspend:
+	pm_runtime_dont_use_autosuspend(dev);
 err_mcu:
 	if (ops->stop_mcu)
 		ops->stop_mcu(ldev);
@@ -342,15 +570,60 @@ err_pm:
 void lgpu_core_remove(struct platform_device *pdev)
 {
 	struct lgpu_device *ldev = platform_get_drvdata(pdev);
+	struct lgpu_fence *lf, *tmp;
+	unsigned long flags;
 
 	drm_dev_unregister(&ldev->drm);
 	if (ldev->transport && ldev->transport->stop_mcu)
 		ldev->transport->stop_mcu(ldev);
+
+	spin_lock_irqsave(&ldev->ring_lock, flags);
+	list_for_each_entry_safe(lf, tmp, &ldev->pending_fences, link) {
+		list_del_init(&lf->link);
+		dma_fence_set_error(&lf->base, -ENODEV);
+		dma_fence_signal_locked(&lf->base);
+		dma_fence_put(&lf->base);
+	}
+	spin_unlock_irqrestore(&ldev->ring_lock, flags);
+
 	if (ldev->shm_cpu)
 		dma_free_coherent(ldev->dev, LGPU_SHM_TOTAL_SIZE, ldev->shm_cpu, ldev->shm_dma);
+	pm_runtime_dont_use_autosuspend(ldev->dev);
 	pm_runtime_put_sync(ldev->dev);
 	pm_runtime_disable(ldev->dev);
 }
+
+static int __maybe_unused lgpu_runtime_suspend(struct device *dev)
+{
+	struct lgpu_device *ldev = dev_get_drvdata(dev);
+	struct lgpu_cmd cmd = {
+		.op    = LGPU_OP_POWER_CTRL,
+		.flags = LGPU_PWR_SUSPEND,
+	};
+
+	if (!ldev || !ldev->cb || READ_ONCE(ldev->cb->magic) != LGPU_ABI_MAGIC)
+		return 0;
+
+	return lgpu_submit_cmd(ldev, &cmd);
+}
+
+static int __maybe_unused lgpu_runtime_resume(struct device *dev)
+{
+	struct lgpu_device *ldev = dev_get_drvdata(dev);
+	struct lgpu_cmd cmd = {
+		.op    = LGPU_OP_POWER_CTRL,
+		.flags = LGPU_PWR_RESUME,
+	};
+
+	if (!ldev || !ldev->cb || READ_ONCE(ldev->cb->magic) != LGPU_ABI_MAGIC)
+		return 0;
+
+	return lgpu_submit_cmd(ldev, &cmd);
+}
+
+static const struct dev_pm_ops lgpu_pm_ops = {
+	SET_RUNTIME_PM_OPS(lgpu_runtime_suspend, lgpu_runtime_resume, NULL)
+};
 
 static int lgpu_platform_probe(struct platform_device *pdev)
 {
@@ -362,6 +635,7 @@ static struct platform_driver lgpu_platform_driver = {
 	.remove = lgpu_core_remove,
 	.driver = {
 		.name = "libregpu",
+		.pm   = &lgpu_pm_ops,
 	},
 };
 

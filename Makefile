@@ -12,6 +12,12 @@ TEST_SRCS := \
 	firmware/common/lgpu_core.c \
 	firmware/powervr/rogue_mips/src/pvr_backend.c
 
+COMP_TEST_BIN  := tests/test_lgpu_compositor
+COMP_TEST_SRCS := \
+	tests/test_lgpu_compositor.c \
+	firmware/common/lgpu_core.c \
+	firmware/powervr/rogue_mips/src/pvr_backend.c
+
 .PHONY: all firmware test clean
 
 all: firmware
@@ -22,9 +28,13 @@ firmware:
 $(TEST_BIN): $(TEST_SRCS) include/libregpu/lgpu_abi.h firmware/common/lgpu_core.h
 	$(HOSTCC) $(HOST_CFLAGS) $(TEST_SRCS) -o $@
 
-test: firmware $(TEST_BIN)
+$(COMP_TEST_BIN): $(COMP_TEST_SRCS) include/libregpu/lgpu_abi.h firmware/common/lgpu_core.h
+	$(HOSTCC) $(HOST_CFLAGS) $(COMP_TEST_SRCS) -o $@
+
+test: firmware $(TEST_BIN) $(COMP_TEST_BIN)
 	./$(TEST_BIN)
+	./$(COMP_TEST_BIN)
 
 clean:
 	$(MAKE) -C firmware/powervr/rogue_mips/build clean
-	rm -f $(TEST_BIN)
+	rm -f $(TEST_BIN) $(COMP_TEST_BIN)

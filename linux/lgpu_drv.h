@@ -2,7 +2,9 @@
 #ifndef LIBREGPU_LINUX_DRV_H
 #define LIBREGPU_LINUX_DRV_H
 
+#include <linux/dma-fence.h>
 #include <linux/interrupt.h>
+#include <linux/list.h>
 #include <linux/platform_device.h>
 #include <linux/spinlock.h>
 #include <linux/wait.h>
@@ -10,6 +12,13 @@
 #include <libregpu/lgpu_abi.h>
 
 struct lgpu_device;
+
+struct lgpu_fence {
+	struct dma_fence    base;
+	struct lgpu_device *ldev;
+	struct list_head    link;
+	u32                 fence_id;
+};
 
 struct lgpu_transport_ops {
 	const char *name;
@@ -35,6 +44,8 @@ struct lgpu_device {
 	const struct lgpu_transport_ops *transport;
 	spinlock_t                       ring_lock;
 	wait_queue_head_t                evt_wq;
+	struct list_head                 pending_fences;
+	u64                              fence_context;
 	u32                              cmd_seq;
 	u64                              next_fence_val;
 	u64                              last_pong_cookie;

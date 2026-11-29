@@ -24,6 +24,10 @@
 #define DRM_LGPU_SUBMIT         0x05
 #define DRM_LGPU_WAIT_FENCE     0x06
 #define DRM_LGPU_PING           0x07
+#define DRM_LGPU_BO_MADVISE     0x08
+
+#define LGPU_MADV_WILLNEED      0U
+#define LGPU_MADV_DONTNEED      1U
 
 struct drm_lgpu_get_info {
 	__u32 abi_major;
@@ -76,8 +80,12 @@ struct drm_lgpu_submit {
 	__u64 arg2;            /* rt descriptor IOVA (3D) */
 	__u64 arg3;            /* reserved */
 	__u32 fence_id;        /* out: timeline fence slot */
-	__u32 pad;
+	__u32 priority;        /* in: LGPU_CMD_PRIO_* */
 	__u64 fence_val;       /* out: signaled target value */
+	__u32 in_syncobj;      /* in: optional wait syncobj handle (0 = none) */
+	__u32 out_syncobj;     /* in: optional signal syncobj handle (0 = none) */
+	__u64 in_point;        /* in: timeline wait point (0 = binary) */
+	__u64 out_point;       /* in: timeline signal point (0 = binary) */
 };
 
 struct drm_lgpu_wait_fence {
@@ -92,6 +100,13 @@ struct drm_lgpu_ping {
 	__u64 cookie_out;
 	__u32 status;
 	__u32 heartbeat;
+};
+
+struct drm_lgpu_bo_madvise {
+	__u32 handle;
+	__u32 madv;            /* LGPU_MADV_WILLNEED / LGPU_MADV_DONTNEED */
+	__u32 retained;        /* out: 1 if backing pages retained, 0 if purged */
+	__u32 pad;
 };
 
 #define DRM_IOCTL_LGPU_GET_INFO \
@@ -110,5 +125,7 @@ struct drm_lgpu_ping {
 	DRM_IOW(DRM_COMMAND_BASE + DRM_LGPU_WAIT_FENCE, struct drm_lgpu_wait_fence)
 #define DRM_IOCTL_LGPU_PING \
 	DRM_IOWR(DRM_COMMAND_BASE + DRM_LGPU_PING, struct drm_lgpu_ping)
+#define DRM_IOCTL_LGPU_BO_MADVISE \
+	DRM_IOWR(DRM_COMMAND_BASE + DRM_LGPU_BO_MADVISE, struct drm_lgpu_bo_madvise)
 
 #endif /* LIBREGPU_LGPU_UAPI_H */

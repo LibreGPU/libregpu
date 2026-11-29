@@ -8,6 +8,55 @@
 
 #include "lgpu_core.h"
 
+#define LGPU_2D_FLAGS_KNOWN_MASK ( \
+	LGPU_2D_FLAG_ALPHA_OVER | LGPU_2D_FLAG_SCALE_LINEAR | \
+	LGPU_2D_FLAG_ROT_90 | LGPU_2D_FLAG_ROT_180 | LGPU_2D_FLAG_ROT_270 | \
+	LGPU_2D_FLAG_SRGB_SRC | LGPU_2D_FLAG_SRGB_DST | \
+	LGPU_2D_FLAG_YUV_NV12 | LGPU_2D_FLAG_YUV_YUYV | LGPU_2D_FLAG_YUV_P010 | \
+	LGPU_2D_FLAG_DAMAGE_CLIP | LGPU_2D_FLAG_TILED_SRC | LGPU_2D_FLAG_TILED_DST | \
+	LGPU_2D_FLAG_SUBPIXEL_MASK | LGPU_2D_FLAG_SOLID_FILL)
+
+uint16_t lgpu_fw_validate_2d_flags(uint64_t caps_features, uint32_t flags_2d)
+{
+	uint64_t required = 0ULL;
+
+	if ((flags_2d & ~LGPU_2D_FLAGS_KNOWN_MASK) != 0U)
+		return LGPU_ERR_UNSUP;
+
+	if (flags_2d & LGPU_2D_FLAG_ALPHA_OVER)
+		required |= LGPU_FEAT_ALPHA_BLEND_2D;
+	if (flags_2d & LGPU_2D_FLAG_SCALE_LINEAR)
+		required |= LGPU_FEAT_HW_SCALE_2D;
+	if (flags_2d & (LGPU_2D_FLAG_ROT_90 | LGPU_2D_FLAG_ROT_180 | LGPU_2D_FLAG_ROT_270))
+		required |= LGPU_FEAT_HW_ROTATE_2D;
+	if (flags_2d & (LGPU_2D_FLAG_SRGB_SRC | LGPU_2D_FLAG_SRGB_DST))
+		required |= LGPU_FEAT_SRGB;
+	if (flags_2d & LGPU_2D_FLAG_YUV_NV12)
+		required |= LGPU_FEAT_YUV_NV12;
+	if (flags_2d & LGPU_2D_FLAG_YUV_YUYV)
+		required |= LGPU_FEAT_YUV_YUYV;
+	if (flags_2d & LGPU_2D_FLAG_YUV_P010)
+		required |= LGPU_FEAT_YUV_P010;
+	if (flags_2d & LGPU_2D_FLAG_DAMAGE_CLIP)
+		required |= LGPU_FEAT_DAMAGE_CLIP_2D;
+	if (flags_2d & (LGPU_2D_FLAG_TILED_SRC | LGPU_2D_FLAG_TILED_DST))
+		required |= LGPU_FEAT_MOD_TILED;
+	if (flags_2d & LGPU_2D_FLAG_SUBPIXEL_MASK)
+		required |= LGPU_FEAT_DUAL_SRC_BLEND;
+	if (flags_2d & LGPU_2D_FLAG_SOLID_FILL)
+		required |= LGPU_FEAT_SOLID_FILL_2D;
+
+	if ((caps_features & required) != required)
+		return LGPU_ERR_UNSUP;
+
+	return LGPU_OK;
+}
+
+uint16_t lgpu_fw_validate_subpixel_order(uint8_t order)
+{
+	return (order <= (uint8_t)LGPU_SUBPIXEL_VBGR) ? LGPU_OK : LGPU_ERR_INVAL;
+}
+
 static void lgpu_zero(volatile void *dst, uint32_t len)
 {
 	volatile uint8_t *p = (volatile uint8_t *)dst;
@@ -217,6 +266,10 @@ static void lgpu_exec_cmd(struct lgpu_fw_ctx *ctx, const struct lgpu_cmd *cmd)
 			st = LGPU_ERR_UNSUP;
 		else if (cmd->vm_id >= LGPU_MAX_VMS)
 			st = LGPU_ERR_INVAL;
+		else if ((cmd->arg2 >> 32) != 0ULL ||
+			 lgpu_fw_validate_2d_flags(ctx->cb->caps_features,
+						   (uint32_t)cmd->arg2) != LGPU_OK)
+			st = LGPU_ERR_UNSUP;
 		else
 			st = lgpu_map_rc(ctx->ops->submit_2d(cmd->vm_id, cmd->arg0, cmd->arg1));
 		lgpu_signal_fence(ctx, cmd->vm_id, LGPU_ENGINE_2D,
@@ -276,28 +329,47 @@ uint32_t lgpu_fw_poll_commands(struct lgpu_fw_ctx *ctx)
 
 	while (ctx->cb->cmd_head != ctx->cb->cmd_tail) {
 		uint32_t head = ctx->cb->cmd_head;
-		volatile struct lgpu_cmd *slot = &ctx->cmd_ring[head & LGPU_CMD_RING_MASK];
-		struct lgpu_cmd cmd;
+		uint32_t tail = ctx->cb->cmd_tail;
+		uint32_t count = tail - head;
+		uint32_t prio;
+
+		if (count > LGPU_CMD_RING_ENTRIES)
+			count = LGPU_CMD_RING_ENTRIES;
 
 		if (ctx->ops->mem_barrier)
 			ctx->ops->mem_barrier();
 
-		cmd.op             = slot->op;
-		cmd.flags          = slot->flags;
-		cmd.vm_id          = slot->vm_id;
-		cmd.fence_id       = slot->fence_id;
-		cmd.fence_val      = slot->fence_val;
-		cmd.wait_fence_val = slot->wait_fence_val;
-		cmd.wait_fence_id  = slot->wait_fence_id;
-		cmd.seq            = slot->seq;
-		cmd.arg0           = slot->arg0;
-		cmd.arg1           = slot->arg1;
-		cmd.arg2           = slot->arg2;
-		cmd.arg3           = slot->arg3;
+		for (prio = LGPU_CMD_PRIO_REALTIME + 1U; prio > 0U; prio--) {
+			uint32_t target = prio - 1U;
+			uint32_t i;
 
-		ctx->cb->cmd_head = head + 1U;
-		lgpu_exec_cmd(ctx, &cmd);
-		processed++;
+			for (i = 0U; i < count; i++) {
+				volatile struct lgpu_cmd *slot =
+					&ctx->cmd_ring[(head + i) & LGPU_CMD_RING_MASK];
+				struct lgpu_cmd cmd;
+
+				if (((uint32_t)slot->flags & LGPU_CMD_PRIO_MASK) != target)
+					continue;
+
+				cmd.op             = slot->op;
+				cmd.flags          = slot->flags;
+				cmd.vm_id          = slot->vm_id;
+				cmd.fence_id       = slot->fence_id;
+				cmd.fence_val      = slot->fence_val;
+				cmd.wait_fence_val = slot->wait_fence_val;
+				cmd.wait_fence_id  = slot->wait_fence_id;
+				cmd.seq            = slot->seq;
+				cmd.arg0           = slot->arg0;
+				cmd.arg1           = slot->arg1;
+				cmd.arg2           = slot->arg2;
+				cmd.arg3           = slot->arg3;
+
+				lgpu_exec_cmd(ctx, &cmd);
+				processed++;
+			}
+		}
+
+		ctx->cb->cmd_head = head + count;
 	}
 
 	return processed;

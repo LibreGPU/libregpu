@@ -33,9 +33,11 @@ struct lgpu_fw_ctx {
 	uint32_t                            evt_seq;
 };
 
-int  lgpu_fw_init(struct lgpu_fw_ctx *ctx, void *shm_base, const struct lgpu_hw_ops *ops);
+int      lgpu_fw_init(struct lgpu_fw_ctx *ctx, void *shm_base, const struct lgpu_hw_ops *ops);
+uint16_t lgpu_fw_validate_2d_flags(uint64_t caps_features, uint32_t flags_2d);
+uint16_t lgpu_fw_validate_subpixel_order(uint8_t order);
 uint32_t lgpu_fw_poll_commands(struct lgpu_fw_ctx *ctx);
-void lgpu_fw_report_fault(struct lgpu_fw_ctx *ctx, uint16_t vm_id, uint32_t engine,
-			  uint64_t fault_iova, uint64_t hw_status);
+void     lgpu_fw_report_fault(struct lgpu_fw_ctx *ctx, uint16_t vm_id, uint32_t engine,
+			      uint64_t fault_iova, uint64_t hw_status);
 
 #endif /* LIBREGPU_FW_CORE_H */

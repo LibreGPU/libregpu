@@ -76,6 +76,55 @@ typedef uint64_t lgpu_u64;
 #define LGPU_FEAT_POWER_GATING     (1ULL << 24)
 #define LGPU_FEAT_MMU_40BIT        (1ULL << 25)
 #define LGPU_FEAT_MMU_48BIT        (1ULL << 26)
+#define LGPU_FEAT_YUV_NV12         (1ULL << 27)
+#define LGPU_FEAT_YUV_YUYV         (1ULL << 28)
+#define LGPU_FEAT_YUV_P010         (1ULL << 29)
+#define LGPU_FEAT_SRGB             (1ULL << 30)
+#define LGPU_FEAT_ALPHA_BLEND_2D   (1ULL << 31)
+#define LGPU_FEAT_DAMAGE_CLIP_2D   (1ULL << 32)
+#define LGPU_FEAT_DMABUF_IMPORT    (1ULL << 33)
+#define LGPU_FEAT_PRIORITY_QUEUES  (1ULL << 34)
+#define LGPU_FEAT_MOD_LINEAR       (1ULL << 35)
+#define LGPU_FEAT_MOD_TILED        (1ULL << 36)
+#define LGPU_FEAT_DUAL_SRC_BLEND   (1ULL << 37) /* 1-pass LCD subpixel font rendering */
+#define LGPU_FEAT_HDR_10BIT        (1ULL << 38) /* A2B10G10R10 / RGBA16F / 3D LUT */
+#define LGPU_FEAT_SOLID_FILL_2D    (1ULL << 39) /* Fast 2D solid fill / scroll */
+#define LGPU_FEAT_KAWASE_BLUR      (1ULL << 40) /* Bilinear backdrop blur */
+#define LGPU_FEAT_SHRINKER         (1ULL << 41) /* Purgeable / madvise eviction */
+#define LGPU_FEAT_DEVFREQ          (1ULL << 42) /* Dynamic frequency scaling */
+
+/* LCD subpixel panel layouts for subpixel font rendering. */
+enum lgpu_subpixel_order {
+	LGPU_SUBPIXEL_NONE = 0U, /* Grayscale anti-aliasing */
+	LGPU_SUBPIXEL_RGB  = 1U, /* Horizontal RGB */
+	LGPU_SUBPIXEL_BGR  = 2U, /* Horizontal BGR */
+	LGPU_SUBPIXEL_VRGB = 3U, /* Vertical RGB (90 deg rotated) */
+	LGPU_SUBPIXEL_VBGR = 4U, /* Vertical BGR (270 deg rotated) */
+};
+
+/* Command priority levels (bits [1:0] of struct lgpu_cmd.flags). */
+#define LGPU_CMD_PRIO_MASK         0x0003U
+#define LGPU_CMD_PRIO_LOW          0x0000U
+#define LGPU_CMD_PRIO_NORMAL       0x0001U
+#define LGPU_CMD_PRIO_HIGH         0x0002U
+#define LGPU_CMD_PRIO_REALTIME     0x0003U /* Wayland compositor vblank-critical */
+
+/* 2D composition descriptor flags (struct lgpu_2d_comp_desc.flags). */
+#define LGPU_2D_FLAG_ALPHA_OVER    (1U << 0) /* Porter-Duff SRC_OVER */
+#define LGPU_2D_FLAG_SCALE_LINEAR  (1U << 1) /* Bilinear scaling */
+#define LGPU_2D_FLAG_ROT_90        (1U << 2)
+#define LGPU_2D_FLAG_ROT_180       (1U << 3)
+#define LGPU_2D_FLAG_ROT_270       (1U << 4)
+#define LGPU_2D_FLAG_SRGB_SRC      (1U << 5)
+#define LGPU_2D_FLAG_SRGB_DST      (1U << 6)
+#define LGPU_2D_FLAG_YUV_NV12      (1U << 7)
+#define LGPU_2D_FLAG_YUV_YUYV      (1U << 8)
+#define LGPU_2D_FLAG_YUV_P010      (1U << 9)
+#define LGPU_2D_FLAG_DAMAGE_CLIP   (1U << 10)
+#define LGPU_2D_FLAG_TILED_SRC     (1U << 11)
+#define LGPU_2D_FLAG_TILED_DST     (1U << 12)
+#define LGPU_2D_FLAG_SUBPIXEL_MASK (1U << 13) /* Dual-source subpixel glyph blend */
+#define LGPU_2D_FLAG_SOLID_FILL    (1U << 14) /* Fast solid-color rectangle fill */
 
 /* Vendor IDs for userspace shader/descriptor backend selection. */
 enum lgpu_vendor_id {
@@ -158,6 +207,29 @@ struct lgpu_limits {
 	lgpu_u32 max_vms;
 	lgpu_u32 max_fences;
 	lgpu_u32 reserved[6];
+};
+
+/* Vendor-neutral 2D desktop composition job descriptor (64 bytes). */
+struct lgpu_2d_comp_desc {
+	lgpu_u64 src_iova;         /* Plane 0 (RGBA or Y plane) */
+	lgpu_u64 src_uv_iova;      /* Plane 1 (UV plane for NV12/P010) */
+	lgpu_u64 dst_iova;         /* Destination surface */
+	lgpu_u32 flags;            /* LGPU_2D_FLAG_* */
+	lgpu_u32 src_stride;
+	lgpu_u32 dst_stride;
+	lgpu_u16 src_w;
+	lgpu_u16 src_h;
+	lgpu_u16 dst_x;
+	lgpu_u16 dst_y;
+	lgpu_u16 dst_w;
+	lgpu_u16 dst_h;
+	lgpu_u16 clip_x;           /* Damage-rect clip X */
+	lgpu_u16 clip_y;           /* Damage-rect clip Y */
+	lgpu_u16 clip_w;           /* Damage-rect clip W */
+	lgpu_u16 clip_h;           /* Damage-rect clip H */
+	lgpu_u32 global_alpha;     /* 0..255 */
+	lgpu_u8  subpixel_order;   /* enum lgpu_subpixel_order */
+	lgpu_u8  reserved[3];
 };
 
 /* Host -> MCU command packet (64 bytes fixed). */
@@ -250,6 +322,7 @@ struct lgpu_control_block {
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 _Static_assert(sizeof(struct lgpu_limits) == 64U, "lgpu_limits must be 64 bytes");
+_Static_assert(sizeof(struct lgpu_2d_comp_desc) == 64U, "lgpu_2d_comp_desc must be 64 bytes");
 _Static_assert(sizeof(struct lgpu_cmd) == 64U, "lgpu_cmd must be 64 bytes");
 _Static_assert(sizeof(struct lgpu_evt) == 64U, "lgpu_evt must be 64 bytes");
 _Static_assert(sizeof(struct lgpu_control_block) == 4096U, "lgpu_control_block must be 4096 bytes");
