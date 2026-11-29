@@ -1,0 +1,14 @@
+*.o
+*.ko
+*.mod
+*.mod.c
+*.cmd
+*.symvers
+*.order
+*.elf
+*.fw
+*.bin
+*.spv
+.pytest_cache/
+__pycache__/
+build/out/
