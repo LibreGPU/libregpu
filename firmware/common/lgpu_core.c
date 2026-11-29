@@ -20,6 +20,9 @@ uint16_t lgpu_fw_validate_2d_flags(uint64_t caps_features, uint32_t flags_2d)
 {
 	uint64_t required = 0ULL;
 
+	if (flags_2d == 0U)
+		return LGPU_OK;
+
 	if ((flags_2d & ~LGPU_2D_FLAGS_KNOWN_MASK) != 0U)
 		return LGPU_ERR_UNSUP;
 
@@ -59,16 +62,19 @@ uint16_t lgpu_fw_validate_subpixel_order(uint8_t order)
 
 static void lgpu_zero(volatile void *dst, uint32_t len)
 {
-	volatile uint8_t *p = (volatile uint8_t *)dst;
+	volatile uint32_t *p = (volatile uint32_t *)dst;
+	uint32_t words = len >> 2;
 	uint32_t i;
 
-	for (i = 0U; i < len; i++)
+	for (i = 0U; i < words; i++)
 		p[i] = 0U;
 }
 
 static void lgpu_push_evt(struct lgpu_fw_ctx *ctx, const struct lgpu_evt *evt)
 {
-	uint32_t tail = ctx->cb->evt_tail;
+	volatile struct lgpu_control_block *cb = ctx->cb;
+	const struct lgpu_hw_ops *ops = ctx->ops;
+	uint32_t tail = cb->evt_tail;
 	volatile struct lgpu_evt *slot = &ctx->evt_ring[tail & LGPU_EVT_RING_MASK];
 
 	slot->op        = evt->op;
@@ -84,16 +90,16 @@ static void lgpu_push_evt(struct lgpu_fw_ctx *ctx, const struct lgpu_evt *evt)
 	slot->arg3      = evt->arg3;
 	slot->reserved  = 0ULL;
 
-	if (ctx->ops->mem_barrier)
-		ctx->ops->mem_barrier();
+	if (ops->mem_barrier)
+		ops->mem_barrier();
 
-	ctx->cb->evt_tail = tail + 1U;
-	ctx->cb->irq_pending = 1U;
+	cb->evt_tail = tail + 1U;
+	cb->irq_pending = 1U;
 
-	if (ctx->ops->mem_barrier)
-		ctx->ops->mem_barrier();
-	if (ctx->ops->signal_host_irq)
-		ctx->ops->signal_host_irq();
+	if (ops->mem_barrier)
+		ops->mem_barrier();
+	if (ops->signal_host_irq)
+		ops->signal_host_irq();
 }
 
 static void lgpu_signal_fence(struct lgpu_fw_ctx *ctx, uint16_t vm_id, uint32_t engine,
@@ -192,10 +198,13 @@ static uint16_t lgpu_map_rc(int rc)
 
 static void lgpu_exec_cmd(struct lgpu_fw_ctx *ctx, const struct lgpu_cmd *cmd)
 {
+	volatile struct lgpu_control_block *cb = ctx->cb;
+	const struct lgpu_hw_ops *ops = ctx->ops;
 	struct lgpu_evt evt;
+	uint32_t hb = cb->heartbeat + 1U;
 	uint16_t st = LGPU_OK;
 
-	ctx->cb->heartbeat++;
+	cb->heartbeat = hb;
 
 	switch (cmd->op) {
 	case LGPU_OP_NOP:
@@ -210,7 +219,7 @@ static void lgpu_exec_cmd(struct lgpu_fw_ctx *ctx, const struct lgpu_cmd *cmd)
 		evt.engine    = LGPU_ENGINE_NONE;
 		evt.seq       = 0U;
 		evt.arg0      = cmd->arg0;
-		evt.arg1      = (uint64_t)ctx->cb->heartbeat;
+		evt.arg1      = (uint64_t)hb;
 		evt.arg2      = 0ULL;
 		evt.arg3      = 0ULL;
 		evt.reserved  = 0ULL;
@@ -220,10 +229,10 @@ static void lgpu_exec_cmd(struct lgpu_fw_ctx *ctx, const struct lgpu_cmd *cmd)
 	case LGPU_OP_VM_BIND:
 		if (cmd->vm_id >= LGPU_MAX_VMS)
 			st = LGPU_ERR_INVAL;
-		else if (!ctx->ops->vm_bind)
+		else if (!ops->vm_bind)
 			st = LGPU_ERR_UNSUP;
 		else
-			st = lgpu_map_rc(ctx->ops->vm_bind(cmd->vm_id, cmd->arg0));
+			st = lgpu_map_rc(ops->vm_bind(cmd->vm_id, cmd->arg0));
 		lgpu_signal_fence(ctx, cmd->vm_id, LGPU_ENGINE_MMU,
 				  cmd->fence_id, cmd->fence_val, st);
 		return;
@@ -231,10 +240,10 @@ static void lgpu_exec_cmd(struct lgpu_fw_ctx *ctx, const struct lgpu_cmd *cmd)
 	case LGPU_OP_VM_UNBIND:
 		if (cmd->vm_id >= LGPU_MAX_VMS)
 			st = LGPU_ERR_INVAL;
-		else if (!ctx->ops->vm_unbind)
+		else if (!ops->vm_unbind)
 			st = LGPU_ERR_UNSUP;
 		else
-			st = lgpu_map_rc(ctx->ops->vm_unbind(cmd->vm_id));
+			st = lgpu_map_rc(ops->vm_unbind(cmd->vm_id));
 		lgpu_signal_fence(ctx, cmd->vm_id, LGPU_ENGINE_MMU,
 				  cmd->fence_id, cmd->fence_val, st);
 		return;
@@ -242,63 +251,63 @@ static void lgpu_exec_cmd(struct lgpu_fw_ctx *ctx, const struct lgpu_cmd *cmd)
 	case LGPU_OP_TLB_FLUSH:
 		if (cmd->vm_id != LGPU_VM_ID_ALL && cmd->vm_id >= LGPU_MAX_VMS)
 			st = LGPU_ERR_INVAL;
-		else if (!ctx->ops->tlb_flush)
+		else if (!ops->tlb_flush)
 			st = LGPU_ERR_UNSUP;
 		else
-			st = lgpu_map_rc(ctx->ops->tlb_flush(cmd->vm_id, cmd->arg0, cmd->arg1));
+			st = lgpu_map_rc(ops->tlb_flush(cmd->vm_id, cmd->arg0, cmd->arg1));
 		lgpu_signal_fence(ctx, cmd->vm_id, LGPU_ENGINE_MMU,
 				  cmd->fence_id, cmd->fence_val, st);
 		return;
 
 	case LGPU_OP_SUBMIT_COMPUTE:
-		if ((ctx->cb->caps_engines & LGPU_CAP_COMPUTE) == 0ULL || !ctx->ops->submit_compute)
+		if ((cb->caps_engines & LGPU_CAP_COMPUTE) == 0ULL || !ops->submit_compute)
 			st = LGPU_ERR_UNSUP;
 		else if (cmd->vm_id >= LGPU_MAX_VMS)
 			st = LGPU_ERR_INVAL;
 		else
-			st = lgpu_map_rc(ctx->ops->submit_compute(cmd->vm_id, cmd->arg0, cmd->arg1));
+			st = lgpu_map_rc(ops->submit_compute(cmd->vm_id, cmd->arg0, cmd->arg1));
 		lgpu_signal_fence(ctx, cmd->vm_id, LGPU_ENGINE_COMPUTE,
 				  cmd->fence_id, cmd->fence_val, st);
 		return;
 
 	case LGPU_OP_SUBMIT_2D:
-		if ((ctx->cb->caps_engines & LGPU_CAP_2D) == 0ULL || !ctx->ops->submit_2d)
+		if ((cb->caps_engines & LGPU_CAP_2D) == 0ULL || !ops->submit_2d)
 			st = LGPU_ERR_UNSUP;
 		else if (cmd->vm_id >= LGPU_MAX_VMS)
 			st = LGPU_ERR_INVAL;
 		else if ((cmd->arg2 >> 32) != 0ULL ||
-			 lgpu_fw_validate_2d_flags(ctx->cb->caps_features,
+			 lgpu_fw_validate_2d_flags(cb->caps_features,
 						   (uint32_t)cmd->arg2) != LGPU_OK)
 			st = LGPU_ERR_UNSUP;
 		else
-			st = lgpu_map_rc(ctx->ops->submit_2d(cmd->vm_id, cmd->arg0, cmd->arg1));
+			st = lgpu_map_rc(ops->submit_2d(cmd->vm_id, cmd->arg0, cmd->arg1));
 		lgpu_signal_fence(ctx, cmd->vm_id, LGPU_ENGINE_2D,
 				  cmd->fence_id, cmd->fence_val, st);
 		return;
 
 	case LGPU_OP_SUBMIT_3D:
-		if ((ctx->cb->caps_engines & LGPU_CAP_3D) == 0ULL || !ctx->ops->submit_3d)
+		if ((cb->caps_engines & LGPU_CAP_3D) == 0ULL || !ops->submit_3d)
 			st = LGPU_ERR_UNSUP;
 		else if (cmd->vm_id >= LGPU_MAX_VMS)
 			st = LGPU_ERR_INVAL;
 		else
-			st = lgpu_map_rc(ctx->ops->submit_3d(cmd->vm_id, cmd->arg0,
-							     cmd->arg1, cmd->arg2));
+			st = lgpu_map_rc(ops->submit_3d(cmd->vm_id, cmd->arg0,
+							cmd->arg1, cmd->arg2));
 		lgpu_signal_fence(ctx, cmd->vm_id, LGPU_ENGINE_3D,
 				  cmd->fence_id, cmd->fence_val, st);
 		return;
 
 	case LGPU_OP_POWER_CTRL:
-		if (!ctx->ops->power_ctrl) {
+		if (!ops->power_ctrl) {
 			st = LGPU_ERR_UNSUP;
 		} else {
-			st = lgpu_map_rc(ctx->ops->power_ctrl(cmd->flags));
+			st = lgpu_map_rc(ops->power_ctrl(cmd->flags));
 			if (st == LGPU_OK) {
 				if (cmd->flags == LGPU_PWR_SUSPEND)
-					ctx->cb->fw_state = LGPU_STATE_IDLE;
+					cb->fw_state = LGPU_STATE_IDLE;
 				else if (cmd->flags == LGPU_PWR_RESUME ||
 					 cmd->flags == LGPU_PWR_RESET)
-					ctx->cb->fw_state = LGPU_STATE_READY;
+					cb->fw_state = LGPU_STATE_READY;
 			}
 		}
 		evt.op        = LGPU_EVT_POWER_ACK;
@@ -323,53 +332,87 @@ static void lgpu_exec_cmd(struct lgpu_fw_ctx *ctx, const struct lgpu_cmd *cmd)
 	}
 }
 
+static void lgpu_read_and_exec_slot(struct lgpu_fw_ctx *ctx,
+				    volatile const struct lgpu_cmd *slot)
+{
+	struct lgpu_cmd cmd;
+
+	cmd.op             = slot->op;
+	cmd.flags          = slot->flags;
+	cmd.vm_id          = slot->vm_id;
+	cmd.fence_id       = slot->fence_id;
+	cmd.fence_val      = slot->fence_val;
+	cmd.wait_fence_val = slot->wait_fence_val;
+	cmd.wait_fence_id  = slot->wait_fence_id;
+	cmd.seq            = slot->seq;
+	cmd.arg0           = slot->arg0;
+	cmd.arg1           = slot->arg1;
+	cmd.arg2           = slot->arg2;
+	cmd.arg3           = slot->arg3;
+
+	lgpu_exec_cmd(ctx, &cmd);
+}
+
 uint32_t lgpu_fw_poll_commands(struct lgpu_fw_ctx *ctx)
 {
+	volatile struct lgpu_control_block *cb = ctx->cb;
+	volatile struct lgpu_cmd *ring = ctx->cmd_ring;
+	uint32_t head = cb->cmd_head;
+	uint32_t tail;
 	uint32_t processed = 0U;
 
-	while (ctx->cb->cmd_head != ctx->cb->cmd_tail) {
-		uint32_t head = ctx->cb->cmd_head;
-		uint32_t tail = ctx->cb->cmd_tail;
-		uint32_t count = tail - head;
-		uint32_t prio;
+	while ((tail = cb->cmd_tail) != head) {
+		uint32_t pending = tail - head;
 
-		if (count > LGPU_CMD_RING_ENTRIES)
-			count = LGPU_CMD_RING_ENTRIES;
+		if (pending > LGPU_CMD_RING_ENTRIES)
+			pending = LGPU_CMD_RING_ENTRIES;
 
 		if (ctx->ops->mem_barrier)
 			ctx->ops->mem_barrier();
 
-		for (prio = LGPU_CMD_PRIO_REALTIME + 1U; prio > 0U; prio--) {
-			uint32_t target = prio - 1U;
+		if (pending == 1U) {
+			/* O(1) fast-path for single pending command. */
+			lgpu_read_and_exec_slot(ctx, &ring[head & LGPU_CMD_RING_MASK]);
+		} else {
+			uint32_t prio_mask = 0U;
 			uint32_t i;
 
-			for (i = 0U; i < count; i++) {
-				volatile struct lgpu_cmd *slot =
-					&ctx->cmd_ring[(head + i) & LGPU_CMD_RING_MASK];
-				struct lgpu_cmd cmd;
+			for (i = 0U; i < pending; i++) {
+				uint32_t p = (uint32_t)ring[(head + i) & LGPU_CMD_RING_MASK].flags &
+					     LGPU_CMD_PRIO_MASK;
+				prio_mask |= (1U << p);
+			}
 
-				if (((uint32_t)slot->flags & LGPU_CMD_PRIO_MASK) != target)
-					continue;
+			if ((prio_mask & (prio_mask - 1U)) == 0U) {
+				/* All pending commands share one priority: single FIFO pass. */
+				for (i = 0U; i < pending; i++)
+					lgpu_read_and_exec_slot(ctx,
+								&ring[(head + i) & LGPU_CMD_RING_MASK]);
+			} else {
+				uint32_t prio;
 
-				cmd.op             = slot->op;
-				cmd.flags          = slot->flags;
-				cmd.vm_id          = slot->vm_id;
-				cmd.fence_id       = slot->fence_id;
-				cmd.fence_val      = slot->fence_val;
-				cmd.wait_fence_val = slot->wait_fence_val;
-				cmd.wait_fence_id  = slot->wait_fence_id;
-				cmd.seq            = slot->seq;
-				cmd.arg0           = slot->arg0;
-				cmd.arg1           = slot->arg1;
-				cmd.arg2           = slot->arg2;
-				cmd.arg3           = slot->arg3;
+				for (prio = LGPU_CMD_PRIO_REALTIME + 1U; prio > 0U; prio--) {
+					uint32_t target = prio - 1U;
 
-				lgpu_exec_cmd(ctx, &cmd);
-				processed++;
+					if ((prio_mask & (1U << target)) == 0U)
+						continue;
+
+					for (i = 0U; i < pending; i++) {
+						volatile struct lgpu_cmd *slot =
+							&ring[(head + i) & LGPU_CMD_RING_MASK];
+
+						if (((uint32_t)slot->flags & LGPU_CMD_PRIO_MASK) != target)
+							continue;
+
+						lgpu_read_and_exec_slot(ctx, slot);
+					}
+				}
 			}
 		}
 
-		ctx->cb->cmd_head = head + count;
+		processed += pending;
+		head += pending;
+		cb->cmd_head = head;
 	}
 
 	return processed;

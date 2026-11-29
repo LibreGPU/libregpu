@@ -8,7 +8,88 @@
 #include "pvr_engines.h"
 #include "pvr_regs.h"
 
-#define PVR_ENG_POLL_MAX 100000U
+#define PVR_ENG_POLL_MAX         100000U
+#define PVR_SLC_FLUSH_DM_PIXEL   0x00000002U
+#define PVR_SLC_FLUSH_DM_VERTEX  0x00000004U
+#define PVR_SLC_FLUSH_DM_COMPUTE 0x00000008U
+
+struct pvr_pm_ctx_regs {
+	uint16_t lfl_base;
+	uint16_t lfl_stack_top;
+	uint16_t lfl_alloc;
+	uint16_t lfl_load;
+	uint16_t lfl_stack_store;
+	uint16_t lfl_pages_store;
+	uint16_t lfl_mmu_store;
+	uint16_t gfl_base;
+	uint16_t gfl_stack_top;
+	uint16_t gfl_alloc;
+	uint16_t gfl_load;
+	uint16_t gfl_stack_store;
+	uint16_t gfl_pages_store;
+	uint16_t gfl_mmu_store;
+	uint16_t mlist_base;
+	uint16_t mlist_stack_ptr;
+	uint16_t mlist_stack_store;
+	uint16_t alist_stack_ptr;
+	uint16_t alist_stack_store;
+	uint16_t vce_cat_base;
+	uint16_t te_cat_base;
+	uint16_t alist_cat_base;
+};
+
+static const struct pvr_pm_ctx_regs pm_ctx_regs[2] = {
+	/* Context 0: GEOM (TA) */
+	{
+		.lfl_base          = PVR_CR_PM_LOCAL_FL_BASE_CTX0,
+		.lfl_stack_top     = PVR_CR_PM_LOCAL_FL_STACK_TOP_CTX0,
+		.lfl_alloc         = PVR_CR_PM_LOCAL_FL_ALLOC_CTX0,
+		.lfl_load          = PVR_CR_PM_LOCAL_FL_LOAD_CTX0,
+		.lfl_stack_store   = PVR_CR_PM_LOCAL_FL_STACK_TOP_STORE_CTX0,
+		.lfl_pages_store   = PVR_CR_PM_LOCAL_FL_ALLOC_PAGES_STORE_CTX0,
+		.lfl_mmu_store     = PVR_CR_PM_LOCAL_FL_ALLOC_MMU_STORE_CTX0,
+		.gfl_base          = PVR_CR_PM_GLOBAL_FL_BASE_CTX0,
+		.gfl_stack_top     = PVR_CR_PM_GLOBAL_FL_STACK_TOP_CTX0,
+		.gfl_alloc         = PVR_CR_PM_GLOBAL_FL_ALLOC_CTX0,
+		.gfl_load          = PVR_CR_PM_GLOBAL_FL_LOAD_CTX0,
+		.gfl_stack_store   = PVR_CR_PM_GLOBAL_FL_STACK_TOP_STORE_CTX0,
+		.gfl_pages_store   = PVR_CR_PM_GLOBAL_FL_ALLOC_PAGES_STORE_CTX0,
+		.gfl_mmu_store     = PVR_CR_PM_GLOBAL_FL_ALLOC_MMU_STORE_CTX0,
+		.mlist_base        = PVR_CR_PM_MLIST_BASE_CTX0,
+		.mlist_stack_ptr   = PVR_CR_PM_MLIST_STACK_PTR_CTX0,
+		.mlist_stack_store = PVR_CR_PM_MLIST_STACK_PTR_STORE,
+		.alist_stack_ptr   = PVR_CR_PM_ALIST_STACK_PTR_CTX0,
+		.alist_stack_store = PVR_CR_PM_ALIST_STACK_PTR_STORE,
+		.vce_cat_base      = PVR_CR_BIFPM_CAT_BASE_VCE0,
+		.te_cat_base       = PVR_CR_BIFPM_CAT_BASE_TE0,
+		.alist_cat_base    = PVR_CR_BIFPM_CAT_BASE_ALIST0,
+	},
+	/* Context 1: FRAG (3D) */
+	{
+		.lfl_base          = PVR_CR_PM_LOCAL_FL_BASE_CTX1,
+		.lfl_stack_top     = PVR_CR_PM_LOCAL_FL_STACK_TOP_CTX1,
+		.lfl_alloc         = PVR_CR_PM_LOCAL_FL_ALLOC_CTX1,
+		.lfl_load          = PVR_CR_PM_LOCAL_FL_LOAD_CTX1,
+		.lfl_stack_store   = PVR_CR_PM_LOCAL_FL_STACK_TOP_STORE_CTX1,
+		.lfl_pages_store   = PVR_CR_PM_LOCAL_FL_ALLOC_PAGES_STORE_CTX1,
+		.lfl_mmu_store     = PVR_CR_PM_LOCAL_FL_ALLOC_MMU_STORE_CTX1,
+		.gfl_base          = PVR_CR_PM_GLOBAL_FL_BASE_CTX1,
+		.gfl_stack_top     = PVR_CR_PM_GLOBAL_FL_STACK_TOP_CTX1,
+		.gfl_alloc         = PVR_CR_PM_GLOBAL_FL_ALLOC_CTX1,
+		.gfl_load          = PVR_CR_PM_GLOBAL_FL_LOAD_CTX1,
+		.gfl_stack_store   = PVR_CR_PM_GLOBAL_FL_STACK_TOP_STORE_CTX1,
+		.gfl_pages_store   = PVR_CR_PM_GLOBAL_FL_ALLOC_PAGES_STORE_CTX1,
+		.gfl_mmu_store     = PVR_CR_PM_GLOBAL_FL_ALLOC_MMU_STORE_CTX1,
+		.mlist_base        = PVR_CR_PM_MLIST_BASE_CTX1,
+		.mlist_stack_ptr   = PVR_CR_PM_MLIST_STACK_PTR_CTX1,
+		.mlist_stack_store = PVR_CR_PM_MLIST_STACK_PTR_STORE_CTX1,
+		.alist_stack_ptr   = PVR_CR_PM_ALIST_STACK_PTR_CTX1,
+		.alist_stack_store = PVR_CR_PM_ALIST_STACK_PTR_STORE_CTX1,
+		.vce_cat_base      = PVR_CR_BIFPM_CAT_BASE_VCE1,
+		.te_cat_base       = PVR_CR_BIFPM_CAT_BASE_TE1,
+		.alist_cat_base    = PVR_CR_BIFPM_CAT_BASE_ALIST1,
+	},
+};
 
 static inline uint64_t pvr_cr_read64(uint32_t off)
 {
@@ -29,6 +110,12 @@ static int eng_poll32_zero(uint32_t reg_off, uint32_t mask)
 	return -(int)LGPU_ERR_TIMEOUT;
 }
 
+static void eng_pulse32(uint32_t reg_off, uint32_t bit)
+{
+	pvr_cr_write32(reg_off, bit);
+	(void)eng_poll32_zero(reg_off, bit);
+}
+
 static int eng_poll32_any(uint32_t reg_off, uint32_t mask, uint32_t *out_status)
 {
 	uint32_t i;
@@ -45,19 +132,50 @@ static int eng_poll32_any(uint32_t reg_off, uint32_t mask, uint32_t *out_status)
 	return -(int)LGPU_ERR_TIMEOUT;
 }
 
-static void eng_flush_caches(void)
+static void eng_flush_caches(uint32_t slc_mask)
 {
 	pvr_cr_write32(PVR_CR_USC_CACHE_INVAL, 1U);
 	pvr_cr_write32(PVR_CR_PDS_CACHE_INVAL, 1U);
 	pvr_cr_write32(PVR_CR_TPU_CACHE_INVAL, 1U);
 	pvr_mem_barrier();
-	pvr_cr_write32(PVR_CR_SLC_CTRL_FLUSH_INVAL, PVR_SLC_FLUSH_ALL);
-	(void)eng_poll32_zero(PVR_CR_SLC_CTRL_FLUSH_INVAL, PVR_SLC_FLUSH_ALL);
+	eng_pulse32(PVR_CR_SLC_CTRL_FLUSH_INVAL, slc_mask);
 	pvr_mem_barrier();
+}
+
+static void eng_write_clear_regs(const uint32_t clear_regs[4])
+{
+	uint32_t i;
+
+	for (i = 0U; i < 4U; i++)
+		pvr_cr_write32(PVR_CR_USC_CLEAR_REGISTER_BASE + (i << 3),
+			       clear_regs[i]);
+}
+
+static void eng_write_tiles_in_flight(uint32_t isp_ctl)
+{
+	uint32_t tiles = ((isp_ctl >> 12) & 0xFU) + 1U;
+
+	if (tiles > 6U)
+		tiles = 6U;
+	pvr_cr_write32(PVR_CR_ISP_TILES_IN_FLIGHT, tiles);
+}
+
+static void eng_write_pbe_words(const uint64_t *w0, const uint64_t *w1, uint32_t count)
+{
+	uint32_t i;
+
+	for (i = 0U; i < count; i++) {
+		/* Always program MRT 0; skip inactive zero-valued MRT slots. */
+		if (i > 0U && (w0[i] | w1[i]) == 0ULL)
+			continue;
+		pvr_cr_write64(PVR_CR_PBE_WORD0_BASE + (i << 3), w0[i]);
+		pvr_cr_write64(PVR_CR_PBE_WORD1_BASE + (i << 3), w1[i]);
+	}
 }
 
 static void pm_load_freelists(const struct pvr_pm_state *pm, bool is_frag)
 {
+	const struct pvr_pm_ctx_regs *r = &pm_ctx_regs[is_frag ? 1U : 0U];
 	const struct pvr_pm_freelist *lfl = &pm->local_fl;
 	const struct pvr_pm_freelist *gfl = &pm->global_fl;
 
@@ -67,41 +185,24 @@ static void pm_load_freelists(const struct pvr_pm_state *pm, bool is_frag)
 	if (lfl->current_dev_addr != 0ULL) {
 		uint64_t alloc = ((uint64_t)lfl->allocated_mmu_page_count << 32) |
 				 (uint64_t)lfl->allocated_page_count;
+		uint64_t stack_top = is_frag
+			? ((uint64_t)lfl->current_stack_top << 22)
+			: ((uint64_t)lfl->current_stack_top << 32);
 
-		if (!is_frag) {
-			pvr_cr_write64(PVR_CR_PM_LOCAL_FL_BASE_CTX0, lfl->current_dev_addr);
-			pvr_cr_write64(PVR_CR_PM_LOCAL_FL_STACK_TOP_CTX0,
-				       (uint64_t)lfl->current_stack_top << 32);
-			pvr_cr_write64(PVR_CR_PM_LOCAL_FL_ALLOC_CTX0, alloc);
-			pvr_cr_write32(PVR_CR_PM_LOCAL_FL_LOAD_CTX0, 1U);
-			(void)eng_poll32_zero(PVR_CR_PM_LOCAL_FL_LOAD_CTX0, 1U);
-		} else {
-			pvr_cr_write64(PVR_CR_PM_LOCAL_FL_BASE_CTX1, lfl->current_dev_addr);
-			pvr_cr_write64(PVR_CR_PM_LOCAL_FL_STACK_TOP_CTX1,
-				       (uint64_t)lfl->current_stack_top << 22);
-			pvr_cr_write64(PVR_CR_PM_LOCAL_FL_ALLOC_CTX1, alloc);
-			pvr_cr_write32(PVR_CR_PM_LOCAL_FL_LOAD_CTX1, 1U);
-			(void)eng_poll32_zero(PVR_CR_PM_LOCAL_FL_LOAD_CTX1, 1U);
-		}
+		pvr_cr_write64(r->lfl_base, lfl->current_dev_addr);
+		pvr_cr_write64(r->lfl_stack_top, stack_top);
+		pvr_cr_write64(r->lfl_alloc, alloc);
+		eng_pulse32(r->lfl_load, 1U);
 	}
 
 	if (gfl->current_dev_addr != 0ULL) {
 		uint64_t alloc = ((uint64_t)gfl->allocated_mmu_page_count << 32) |
 				 (uint64_t)gfl->allocated_page_count;
 
-		if (!is_frag) {
-			pvr_cr_write64(PVR_CR_PM_GLOBAL_FL_BASE_CTX0, gfl->current_dev_addr);
-			pvr_cr_write32(PVR_CR_PM_GLOBAL_FL_STACK_TOP_CTX0, gfl->current_stack_top);
-			pvr_cr_write64(PVR_CR_PM_GLOBAL_FL_ALLOC_CTX0, alloc);
-			pvr_cr_write32(PVR_CR_PM_GLOBAL_FL_LOAD_CTX0, 1U);
-			(void)eng_poll32_zero(PVR_CR_PM_GLOBAL_FL_LOAD_CTX0, 1U);
-		} else {
-			pvr_cr_write64(PVR_CR_PM_GLOBAL_FL_BASE_CTX1, gfl->current_dev_addr);
-			pvr_cr_write32(PVR_CR_PM_GLOBAL_FL_STACK_TOP_CTX1, gfl->current_stack_top);
-			pvr_cr_write64(PVR_CR_PM_GLOBAL_FL_ALLOC_CTX1, alloc);
-			pvr_cr_write32(PVR_CR_PM_GLOBAL_FL_LOAD_CTX1, 1U);
-			(void)eng_poll32_zero(PVR_CR_PM_GLOBAL_FL_LOAD_CTX1, 1U);
-		}
+		pvr_cr_write64(r->gfl_base, gfl->current_dev_addr);
+		pvr_cr_write32(r->gfl_stack_top, gfl->current_stack_top);
+		pvr_cr_write64(r->gfl_alloc, alloc);
+		eng_pulse32(r->gfl_load, 1U);
 	}
 
 	pvr_cr_write32(PVR_CR_PM_FL_ENABLE, PVR_PM_FL_ENABLE_BOTH);
@@ -109,91 +210,48 @@ static void pm_load_freelists(const struct pvr_pm_state *pm, bool is_frag)
 
 static void pm_load_context(const struct pvr_pm_state *pm, bool is_frag, bool is_firstkick)
 {
-	pvr_cr_write32(PVR_CR_BIFPM_CTRL_INVAL, 1U);
-	(void)eng_poll32_zero(PVR_CR_BIFPM_CTRL_INVAL, 1U);
+	const struct pvr_pm_ctx_regs *r = &pm_ctx_regs[is_frag ? 1U : 0U];
 
-	if (!is_frag) {
-		pvr_cr_write64(PVR_CR_PM_MLIST_BASE_CTX0, pm->mlist_dev_addr);
-		pvr_cr_write64(PVR_CR_BIFPM_CAT_BASE_VCE0, pm->vce_cat_base);
-		pvr_cr_write64(PVR_CR_BIFPM_CAT_BASE_TE0, pm->te_cat_base);
-		pvr_cr_write64(PVR_CR_BIFPM_CAT_BASE_ALIST0, pm->alist_cat_base);
+	eng_pulse32(PVR_CR_BIFPM_CTRL_INVAL, 1U);
 
-		if (!is_firstkick) {
-			pvr_cr_write32(PVR_CR_PM_MLIST_STACK_PTR_CTX0, pm->mlist_stack_ptr);
-			pvr_cr_write64(PVR_CR_PM_ALIST_STACK_PTR_CTX0, pm->alist_stack_ptr);
-			pvr_cr_write32(PVR_CR_PM_MLIST_LOAD, 1U);
-			(void)eng_poll32_zero(PVR_CR_PM_MLIST_LOAD, 1U);
-			pvr_cr_write32(PVR_CR_PM_ALIST_LOAD, 1U);
-			(void)eng_poll32_zero(PVR_CR_PM_ALIST_LOAD, 1U);
-		}
-	} else {
-		pvr_cr_write64(PVR_CR_PM_MLIST_BASE_CTX1, pm->mlist_dev_addr);
-		pvr_cr_write64(PVR_CR_BIFPM_CAT_BASE_VCE1, pm->vce_cat_base);
-		pvr_cr_write64(PVR_CR_BIFPM_CAT_BASE_TE1, pm->te_cat_base);
-		pvr_cr_write64(PVR_CR_BIFPM_CAT_BASE_ALIST1, pm->alist_cat_base);
+	pvr_cr_write64(r->mlist_base, pm->mlist_dev_addr);
+	pvr_cr_write64(r->vce_cat_base, pm->vce_cat_base);
+	pvr_cr_write64(r->te_cat_base, pm->te_cat_base);
+	pvr_cr_write64(r->alist_cat_base, pm->alist_cat_base);
 
-		pvr_cr_write32(PVR_CR_PM_MLIST_STACK_PTR_CTX1, pm->mlist_stack_ptr);
-		pvr_cr_write64(PVR_CR_PM_ALIST_STACK_PTR_CTX1, pm->alist_stack_ptr);
-		pvr_cr_write32(PVR_CR_PM_MLIST_LOAD, 1U);
-		(void)eng_poll32_zero(PVR_CR_PM_MLIST_LOAD, 1U);
-		pvr_cr_write32(PVR_CR_PM_ALIST_LOAD, 1U);
-		(void)eng_poll32_zero(PVR_CR_PM_ALIST_LOAD, 1U);
+	if (is_frag || !is_firstkick) {
+		pvr_cr_write32(r->mlist_stack_ptr, pm->mlist_stack_ptr);
+		pvr_cr_write64(r->alist_stack_ptr, pm->alist_stack_ptr);
+		eng_pulse32(PVR_CR_PM_MLIST_LOAD, 1U);
+		eng_pulse32(PVR_CR_PM_ALIST_LOAD, 1U);
 	}
 }
 
 static void pm_store_context(struct pvr_pm_state *pm, bool is_frag)
 {
-	if (!is_frag) {
-		pm->mlist_stack_ptr = pvr_cr_read32(PVR_CR_PM_MLIST_STACK_PTR_STORE);
-		pm->alist_stack_ptr = pvr_cr_read64(PVR_CR_PM_ALIST_STACK_PTR_STORE);
-		pm->vce_cat_base = pvr_cr_read64(PVR_CR_BIFPM_CAT_BASE_VCE0);
-		pm->te_cat_base = pvr_cr_read64(PVR_CR_BIFPM_CAT_BASE_TE0);
-		pm->alist_cat_base = pvr_cr_read64(PVR_CR_BIFPM_CAT_BASE_ALIST0);
-	} else {
-		pm->mlist_stack_ptr = pvr_cr_read32(PVR_CR_PM_MLIST_STACK_PTR_STORE_CTX1);
-		pm->alist_stack_ptr = pvr_cr_read64(PVR_CR_PM_ALIST_STACK_PTR_STORE_CTX1);
-		pm->vce_cat_base = pvr_cr_read64(PVR_CR_BIFPM_CAT_BASE_VCE1);
-		pm->te_cat_base = pvr_cr_read64(PVR_CR_BIFPM_CAT_BASE_TE1);
-		pm->alist_cat_base = pvr_cr_read64(PVR_CR_BIFPM_CAT_BASE_ALIST1);
-	}
+	const struct pvr_pm_ctx_regs *r = &pm_ctx_regs[is_frag ? 1U : 0U];
+
+	pm->mlist_stack_ptr = pvr_cr_read32(r->mlist_stack_store);
+	pm->alist_stack_ptr = pvr_cr_read64(r->alist_stack_store);
+	pm->vce_cat_base    = pvr_cr_read64(r->vce_cat_base);
+	pm->te_cat_base     = pvr_cr_read64(r->te_cat_base);
+	pm->alist_cat_base  = pvr_cr_read64(r->alist_cat_base);
 }
 
 static void pm_store_freelists(struct pvr_pm_state *pm, bool is_frag)
 {
+	const struct pvr_pm_ctx_regs *r = &pm_ctx_regs[is_frag ? 1U : 0U];
+
 	if (pm->local_fl.current_dev_addr != 0ULL) {
-		if (!is_frag) {
-			pm->local_fl.current_stack_top =
-				pvr_cr_read32(PVR_CR_PM_LOCAL_FL_STACK_TOP_STORE_CTX0);
-			pm->local_fl.allocated_page_count =
-				pvr_cr_read32(PVR_CR_PM_LOCAL_FL_ALLOC_PAGES_STORE_CTX0);
-			pm->local_fl.allocated_mmu_page_count =
-				pvr_cr_read32(PVR_CR_PM_LOCAL_FL_ALLOC_MMU_STORE_CTX0);
-		} else {
-			pm->local_fl.current_stack_top =
-				pvr_cr_read32(PVR_CR_PM_LOCAL_FL_STACK_TOP_STORE_CTX1);
-			pm->local_fl.allocated_page_count =
-				pvr_cr_read32(PVR_CR_PM_LOCAL_FL_ALLOC_PAGES_STORE_CTX1);
-			pm->local_fl.allocated_mmu_page_count =
-				pvr_cr_read32(PVR_CR_PM_LOCAL_FL_ALLOC_MMU_STORE_CTX1);
-		}
+		pm->local_fl.current_stack_top        = pvr_cr_read32(r->lfl_stack_store);
+		pm->local_fl.allocated_page_count     = pvr_cr_read32(r->lfl_pages_store);
+		pm->local_fl.allocated_mmu_page_count = pvr_cr_read32(r->lfl_mmu_store);
 	}
 
 	if (pm->global_fl.current_dev_addr != 0ULL) {
-		if (!is_frag) {
-			pm->global_fl.current_stack_top =
-				pvr_cr_read32(PVR_CR_PM_GLOBAL_FL_STACK_TOP_STORE_CTX0);
-			pm->global_fl.allocated_page_count =
-				pvr_cr_read32(PVR_CR_PM_GLOBAL_FL_ALLOC_PAGES_STORE_CTX0);
-			pm->global_fl.allocated_mmu_page_count =
-				pvr_cr_read32(PVR_CR_PM_GLOBAL_FL_ALLOC_MMU_STORE_CTX0);
-		} else {
-			pm->global_fl.current_stack_top =
-				pvr_cr_read32(PVR_CR_PM_GLOBAL_FL_STACK_TOP_STORE_CTX1);
-			pm->global_fl.allocated_page_count =
-				pvr_cr_read32(PVR_CR_PM_GLOBAL_FL_ALLOC_PAGES_STORE_CTX1);
-			pm->global_fl.allocated_mmu_page_count =
-				pvr_cr_read32(PVR_CR_PM_GLOBAL_FL_ALLOC_MMU_STORE_CTX1);
-		}
+		pm->global_fl.current_stack_top        = pvr_cr_read32(r->gfl_stack_store);
+		pm->global_fl.allocated_page_count     = pvr_cr_read32(r->gfl_pages_store);
+		pm->global_fl.allocated_mmu_page_count = pvr_cr_read32(r->gfl_mmu_store);
 	}
 }
 
@@ -227,23 +285,19 @@ int pvr_engine_kick_cdm(const struct pvr_cdm_job *job)
 		return rc;
 
 	pvr_cr_write32(PVR_CR_EVENT_CLEAR, PVR_ENG_EVT_CDM_FINISHED);
-	eng_flush_caches();
+	eng_flush_caches(PVR_SLC_FLUSH_DM_COMPUTE);
 	return 0;
 }
 
 int pvr_engine_kick_tq3d(const struct pvr_tq3d_job *job)
 {
-	uint32_t tiles_in_flight;
-	uint32_t i;
 	int rc;
 
 	if (job == NULL)
 		return -(int)LGPU_ERR_INVAL;
 
 	pvr_cr_write32(PVR_CR_USC_PIXEL_OUTPUT_CTRL, job->usc_pixel_output_ctrl);
-	for (i = 0U; i < 4U; i++)
-		pvr_cr_write32(PVR_CR_USC_CLEAR_REGISTER_BASE + i * 8U,
-			       job->usc_clear_register[i]);
+	eng_write_clear_regs(job->usc_clear_register);
 
 	pvr_cr_write32(PVR_CR_PBE_SCREEN, job->frag_screen);
 	pvr_cr_write32(PVR_CR_ISP_MTILE_SIZE, job->isp_mtile_size);
@@ -253,10 +307,7 @@ int pvr_engine_kick_tq3d(const struct pvr_tq3d_job *job)
 	pvr_cr_write32(PVR_CR_ISP_RGN, job->isp_rgn);
 	pvr_cr_write64(PVR_CR_ISP_RENDER_ORIGIN, job->isp_render_origin);
 
-	tiles_in_flight = ((job->isp_ctl >> 12) & 0xFU) + 1U;
-	if (tiles_in_flight > 6U)
-		tiles_in_flight = 6U;
-	pvr_cr_write32(PVR_CR_ISP_TILES_IN_FLIGHT, tiles_in_flight);
+	eng_write_tiles_in_flight(job->isp_ctl);
 
 	pvr_cr_write32(PVR_CR_ISP_CTL, job->isp_ctl);
 	pvr_cr_write32(PVR_CR_ISP_AA, job->isp_aa);
@@ -272,10 +323,7 @@ int pvr_engine_kick_tq3d(const struct pvr_tq3d_job *job)
 	pvr_cr_write32(PVR_CR_EVENT_PIXEL_PDS_DATA, job->event_pixel_pds_data);
 	pvr_cr_write32(PVR_CR_EVENT_PIXEL_PDS_INFO, job->event_pixel_pds_info);
 
-	for (i = 0U; i < 3U; i++) {
-		pvr_cr_write64(PVR_CR_PBE_WORD0_BASE + i * 8U, job->pbe_word0[i]);
-		pvr_cr_write64(PVR_CR_PBE_WORD1_BASE + i * 8U, job->pbe_word1[i]);
-	}
+	eng_write_pbe_words(job->pbe_word0, job->pbe_word1, 3U);
 
 	/* Bypass PM for 2D transfer renders. */
 	pvr_cr_write32(PVR_CR_PM_3D_CTRL3, 0U);
@@ -287,7 +335,7 @@ int pvr_engine_kick_tq3d(const struct pvr_tq3d_job *job)
 		return rc;
 
 	pvr_cr_write32(PVR_CR_EVENT_CLEAR, PVR_ENG_EVT_FRAG_RENDER_DONE);
-	eng_flush_caches();
+	eng_flush_caches(PVR_SLC_FLUSH_DM_PIXEL);
 	return 0;
 }
 
@@ -296,6 +344,7 @@ int pvr_engine_kick_geom(const struct pvr_3d_job *job, struct pvr_pm_state *pm)
 	bool is_firstkick;
 	bool is_lastkick;
 	uint32_t evt_status = 0U;
+	uint32_t i;
 	int rc;
 
 	if (job == NULL || pm == NULL || job->vdm_ctrl_stream_base == 0ULL)
@@ -311,14 +360,12 @@ int pvr_engine_kick_geom(const struct pvr_3d_job *job, struct pvr_pm_state *pm)
 	/* Program VHEAP table and reset or resume PM stacks. */
 	pvr_cr_write64(PVR_CR_PM_VHEAP_TABLE, pm->vheap_table_dev_addr);
 	if (is_firstkick) {
-		pvr_cr_write32(PVR_CR_PM_VHEAP_RESET, 1U);
-		(void)eng_poll32_zero(PVR_CR_PM_VHEAP_RESET, 1U);
+		eng_pulse32(PVR_CR_PM_VHEAP_RESET, 1U);
 		pvr_cr_write64(PVR_CR_PM_CTX_CTRL, PVR_PM_CTX_CTRL_GEOM_VAL);
 		pvr_cr_write32(PVR_CR_PM_ALIST_RESET, 1U);
 		pvr_cr_write32(PVR_CR_PM_MLIST_RESET, 1U);
 	} else {
-		pvr_cr_write32(PVR_CR_PM_VHEAP_RESUME, 1U);
-		(void)eng_poll32_zero(PVR_CR_PM_VHEAP_RESUME, 1U);
+		eng_pulse32(PVR_CR_PM_VHEAP_RESUME, 1U);
 	}
 
 	/* Program PPP, TE, TPU, and USC geometry registers. */
@@ -339,7 +386,6 @@ int pvr_engine_kick_geom(const struct pvr_3d_job *job, struct pvr_pm_state *pm)
 	/* Program RTA / RTC registers. */
 	if (job->rtc_dev_addr == 0ULL) {
 		pvr_cr_write32(PVR_CR_TA_RTA_MODE, is_firstkick ? 1U : 3U);
-		pvr_cr_write32(PVR_CR_TA_RTA_ACTIVE, 0U);
 		pvr_cr_write64(PVR_CR_TA_RTC_ADDR_BASE, 0ULL);
 		pvr_cr_write32(PVR_CR_TA_RTC_ENABLE, 1U);
 		pvr_cr_write32(PVR_CR_TA_RTA_ACTIVE, 0U);
@@ -353,19 +399,14 @@ int pvr_engine_kick_geom(const struct pvr_3d_job *job, struct pvr_pm_state *pm)
 
 	/* USC geometry control and FIRSTKICK TPC clear. */
 	pvr_cr_write32(PVR_CR_USC_GEOM_CTRL, 0U);
-	pvr_cr_write32(PVR_CR_USC_GEOM_CTRL, 0U);
-	if (is_firstkick) {
-		pvr_cr_write32(PVR_CR_TE_TPC_CLEAR, 1U);
-		(void)eng_poll32_zero(PVR_CR_TE_TPC_CLEAR, 1U);
-	}
+	if (is_firstkick)
+		eng_pulse32(PVR_CR_TE_TPC_CLEAR, 1U);
 
 	/* VDM context switch tasks and stream base. */
-	pvr_cr_write64(PVR_CR_VDM_CONTEXT_STORE_TASK0, job->vdm_store_task[0]);
-	pvr_cr_write64(PVR_CR_VDM_CONTEXT_STORE_TASK1, job->vdm_store_task[1]);
-	pvr_cr_write64(PVR_CR_VDM_CONTEXT_STORE_TASK2, job->vdm_store_task[2]);
-	pvr_cr_write64(PVR_CR_VDM_CONTEXT_RESUME_TASK0, job->vdm_resume_task[0]);
-	pvr_cr_write64(PVR_CR_VDM_CONTEXT_RESUME_TASK1, job->vdm_resume_task[1]);
-	pvr_cr_write64(PVR_CR_VDM_CONTEXT_RESUME_TASK2, job->vdm_resume_task[2]);
+	for (i = 0U; i < 3U; i++) {
+		pvr_cr_write64(PVR_CR_VDM_CONTEXT_STORE_TASK0 + (i << 3), job->vdm_store_task[i]);
+		pvr_cr_write64(PVR_CR_VDM_CONTEXT_RESUME_TASK0 + (i << 3), job->vdm_resume_task[i]);
+	}
 	pvr_cr_write64(PVR_CR_VDM_CTRL_STREAM_BASE, job->vdm_ctrl_stream_base);
 	pvr_cr_write64(PVR_CR_VDM_CALL_STACK_POINTER, job->vdm_call_stack_pointer);
 	pvr_mem_barrier();
@@ -386,28 +427,24 @@ int pvr_engine_kick_geom(const struct pvr_3d_job *job, struct pvr_pm_state *pm)
 
 	pvr_cr_write32(PVR_CR_EVENT_CLEAR, PVR_ENG_EVT_TA_FINISHED);
 
-	if (!is_lastkick) {
-		pvr_cr_write32(PVR_CR_PM_TA_NON_LAST_SYNC, 1U);
-		(void)eng_poll32_zero(PVR_CR_PM_TA_NON_LAST_SYNC, 1U);
-	}
+	if (!is_lastkick)
+		eng_pulse32(PVR_CR_PM_TA_NON_LAST_SYNC, 1U);
 
-	pvr_cr_write32(PVR_CR_TE_TPC_FLUSH, PVR_TE_TPC_FLUSH_BIT);
-	(void)eng_poll32_zero(PVR_CR_TE_TPC_FLUSH, PVR_TE_TPC_FLUSH_BIT);
+	eng_pulse32(PVR_CR_TE_TPC_FLUSH, PVR_TE_TPC_FLUSH_BIT);
 
 	if (is_lastkick) {
 		pm_store_context(pm, false);
 		pm_store_freelists(pm, false);
 	}
 
-	eng_flush_caches();
+	eng_flush_caches(PVR_SLC_FLUSH_DM_VERTEX);
 	return 0;
 }
 
 int pvr_engine_kick_frag(const struct pvr_3d_job *job, struct pvr_pm_state *pm)
 {
-	uint32_t tiles_in_flight;
+	uint32_t evt_status = 0U;
 	uint32_t pixelmerge;
-	uint32_t i;
 	int rc;
 
 	if (job == NULL || pm == NULL)
@@ -419,9 +456,7 @@ int pvr_engine_kick_frag(const struct pvr_3d_job *job, struct pvr_pm_state *pm)
 
 	/* USC output and clear registers. */
 	pvr_cr_write32(PVR_CR_USC_PIXEL_OUTPUT_CTRL, job->usc_pixel_output_ctrl);
-	for (i = 0U; i < 4U; i++)
-		pvr_cr_write32(PVR_CR_USC_CLEAR_REGISTER_BASE + i * 8U,
-			       job->usc_clear_register[i]);
+	eng_write_clear_regs(job->usc_clear_register);
 	pvr_cr_write32(PVR_CR_USC_VIEW_IDX_FRAG, job->frag_view_idx & 0xFFU);
 
 	/* ISP region, screen, AA, scissor, and depth-bias registers. */
@@ -443,25 +478,21 @@ int pvr_engine_kick_frag(const struct pvr_3d_job *job, struct pvr_pm_state *pm)
 	pvr_cr_write32(PVR_CR_EVENT_PIXEL_PDS_DATA, job->event_pixel_pds_data);
 	pvr_cr_write32(PVR_CR_EVENT_PIXEL_PDS_INFO, job->event_pixel_pds_info);
 
-	/* PBE MRT registers (mrt = 0..7). */
-	for (i = 0U; i < 8U; i++) {
-		pvr_cr_write64(PVR_CR_PBE_WORD0_BASE + i * 8U, job->pbe_word0[i]);
-		pvr_cr_write64(PVR_CR_PBE_WORD1_BASE + i * 8U, job->pbe_word1[i]);
-	}
+	/* PBE MRT registers (mrt = 0..7; skips inactive zero MRTs). */
+	eng_write_pbe_words(job->pbe_word0, job->pbe_word1, 8U);
 
 	/* TPU, ISP control, ZLS, pixel-merge, and PDS background registers. */
 	pvr_cr_write64(PVR_CR_TPU_BORDER_COLOUR_TABLE_PDM, job->frag_tpu_border_colour_table);
-	tiles_in_flight = ((job->isp_ctl >> 12) & 0xFU) + 1U;
-	if (tiles_in_flight > 6U)
-		tiles_in_flight = 6U;
-	pvr_cr_write32(PVR_CR_ISP_TILES_IN_FLIGHT, tiles_in_flight);
+	eng_write_tiles_in_flight(job->isp_ctl);
 	pvr_cr_write64(PVR_CR_ISP_ZLSCTL, job->isp_zlsctl);
 	pvr_cr_write32(PVR_CR_ISP_CTL, job->isp_ctl);
 	pvr_cr_write32(PVR_CR_ISP_BGOBJVALS, job->isp_bgobjvals);
-	pvr_cr_write64(PVR_CR_ISP_ZLOAD_BASE, job->isp_zload_store_base);
-	pvr_cr_write64(PVR_CR_ISP_ZSTORE_BASE, job->isp_zload_store_base);
-	pvr_cr_write64(PVR_CR_ISP_STENCIL_LOAD_BASE, job->isp_stencil_load_store_base);
-	pvr_cr_write64(PVR_CR_ISP_STENCIL_STORE_BASE, job->isp_stencil_load_store_base);
+	if (job->isp_zlsctl != 0ULL) {
+		pvr_cr_write64(PVR_CR_ISP_ZLOAD_BASE, job->isp_zload_store_base);
+		pvr_cr_write64(PVR_CR_ISP_ZSTORE_BASE, job->isp_zload_store_base);
+		pvr_cr_write64(PVR_CR_ISP_STENCIL_LOAD_BASE, job->isp_stencil_load_store_base);
+		pvr_cr_write64(PVR_CR_ISP_STENCIL_STORE_BASE, job->isp_stencil_load_store_base);
+	}
 	pixelmerge = ((job->frag_flags & PVR_FRAG_FLAG_DISABLE_PIXELMERGE) != 0U) ? 127U : 31U;
 	pvr_cr_write32(PVR_CR_PDS_PIXELMERGE_CTRL, pixelmerge);
 	pvr_cr_write64(PVR_CR_PDS_BGND0_BASE, job->pds_bgnd[0]);
@@ -479,22 +510,24 @@ int pvr_engine_kick_frag(const struct pvr_3d_job *job, struct pvr_pm_state *pm)
 	pvr_cr_write32(PVR_CR_ISP_START_RENDER, 1U);
 
 	/* Wait for PixelBE render completion and PM 3D memory recycling. */
-	rc = eng_poll32_any(PVR_CR_EVENT_STATUS, PVR_ENG_EVT_PIXELBE_END, NULL);
+	rc = eng_poll32_any(PVR_CR_EVENT_STATUS, PVR_ENG_EVT_PIXELBE_END, &evt_status);
 	if (rc != 0)
 		return rc;
 
-	rc = eng_poll32_any(PVR_CR_EVENT_STATUS, PVR_ENG_EVT_PM_3D_MEM_FREE, NULL);
-	if (rc != 0)
-		return rc;
+	if ((evt_status & PVR_ENG_EVT_PM_3D_MEM_FREE) == 0U) {
+		rc = eng_poll32_any(PVR_CR_EVENT_STATUS, PVR_ENG_EVT_PM_3D_MEM_FREE, NULL);
+		if (rc != 0)
+			return rc;
+	}
 
-	pvr_cr_write32(PVR_CR_EVENT_CLEAR, PVR_ENG_EVT_PM_3D_MEM_FREE);
-	pvr_cr_write32(PVR_CR_EVENT_CLEAR, PVR_ENG_EVT_FRAG_RENDER_DONE);
+	pvr_cr_write32(PVR_CR_EVENT_CLEAR,
+		       PVR_ENG_EVT_PM_3D_MEM_FREE | PVR_ENG_EVT_FRAG_RENDER_DONE);
 
 	/* Save PM ctx 1 context and recycled freelist state back. */
 	pm_store_context(pm, true);
 	pm_store_freelists(pm, true);
 
-	eng_flush_caches();
+	eng_flush_caches(PVR_SLC_FLUSH_DM_PIXEL);
 	return 0;
 }
 
@@ -521,11 +554,8 @@ int pvr_engine_freelist_grow(struct pvr_pm_freelist *fl, uint32_t add_pages,
 	pvr_cr_write64(PVR_CR_PM_LOCAL_FL_STACK_TOP_CTX0,
 		       (uint64_t)fl->current_stack_top << 32);
 	pvr_cr_write64(PVR_CR_PM_LOCAL_FL_ALLOC_CTX0, alloc);
-	pvr_cr_write32(PVR_CR_PM_LOCAL_FL_LOAD_CTX0, 1U);
-	(void)eng_poll32_zero(PVR_CR_PM_LOCAL_FL_LOAD_CTX0, 1U);
-
-	pvr_cr_write32(PVR_CR_BIFPM_CTRL_INVAL, 1U);
-	(void)eng_poll32_zero(PVR_CR_BIFPM_CTRL_INVAL, 1U);
+	eng_pulse32(PVR_CR_PM_LOCAL_FL_LOAD_CTX0, 1U);
+	eng_pulse32(PVR_CR_BIFPM_CTRL_INVAL, 1U);
 	pvr_mem_barrier();
 
 	return 0;

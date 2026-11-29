@@ -18,17 +18,6 @@ static int pvr_hwr_poll_zero(uint32_t reg_off, uint32_t mask)
 	return -(int)LGPU_ERR_TIMEOUT;
 }
 
-static void pvr_clear_job(struct pvr_async_job *job)
-{
-	job->active      = false;
-	job->vm_id       = 0U;
-	job->fence_id    = 0U;
-	job->fence_val   = 0ULL;
-	job->lgpu_engine = LGPU_ENGINE_NONE;
-	job->start_ts    = 0ULL;
-	job->end_ts      = 0ULL;
-}
-
 static void pvr_copy_job(struct pvr_async_job *dst, const struct pvr_async_job *src)
 {
 	dst->active      = src->active;
@@ -40,37 +29,6 @@ static void pvr_copy_job(struct pvr_async_job *dst, const struct pvr_async_job *
 	dst->end_ts      = src->end_ts;
 }
 
-static void pvr_clear_fault_info(struct pvr_mmu_fault_info *info)
-{
-	info->bank       = 0U;
-	info->mmu_status = 0U;
-	info->req_status = 0ULL;
-	info->fault_iova = 0ULL;
-	info->cat_base   = 0U;
-	info->page_size  = 0U;
-	info->fault_type = 0U;
-	info->fault_ro   = 0U;
-	info->is_read    = 0U;
-	info->tag_sb     = 0U;
-	info->tag_id     = 0U;
-}
-
-static void pvr_copy_fault_info(struct pvr_mmu_fault_info *dst,
-				const struct pvr_mmu_fault_info *src)
-{
-	dst->bank       = src->bank;
-	dst->mmu_status = src->mmu_status;
-	dst->req_status = src->req_status;
-	dst->fault_iova = src->fault_iova;
-	dst->cat_base   = src->cat_base;
-	dst->page_size  = src->page_size;
-	dst->fault_type = src->fault_type;
-	dst->fault_ro   = src->fault_ro;
-	dst->is_read    = src->is_read;
-	dst->tag_sb     = src->tag_sb;
-	dst->tag_id     = src->tag_id;
-}
-
 static uint32_t pvr_calc_pct(uint64_t busy, uint64_t total)
 {
 	uint32_t pct;
@@ -80,7 +38,11 @@ static uint32_t pvr_calc_pct(uint64_t busy, uint64_t total)
 	if (busy >= total)
 		return 100U;
 
-	/* Scale down to use 32-bit division and avoid libgcc __udivdi3. */
+	/* Scale down with constant shifts to use 32-bit division and avoid libgcc. */
+	while (total > 0x01FFFFFF00ULL) {
+		busy >>= 8;
+		total >>= 8;
+	}
 	while (total > 0x01FFFFFFULL) {
 		busy >>= 1;
 		total >>= 1;
@@ -96,24 +58,20 @@ void pvr_async_init(struct pvr_async_state *st, struct lgpu_fw_ctx *fw_ctx,
 		    struct pvr_telemetry *telemetry, pvr_job_done_cb done_cb,
 		    void *done_user_ctx, pvr_fault_cb fault_cb)
 {
+	uint8_t *p = (uint8_t *)st;
 	uint32_t i;
 
 	if (st == NULL)
 		return;
 
-	for (i = 0U; i < PVR_ASYNC_ENG_COUNT; i++)
-		pvr_clear_job(&st->jobs[i]);
+	for (i = 0U; i < (uint32_t)sizeof(*st); i++)
+		p[i] = 0U;
 
-	st->active_mask     = 0U;
-	st->irq_count       = 0U;
-	st->hwr_count       = 0U;
-	st->hwr_last_reason = PVR_HWR_REASON_NONE;
-	pvr_clear_fault_info(&st->last_fault);
-	st->telemetry       = telemetry;
-	st->fw_ctx          = fw_ctx;
-	st->done_cb         = done_cb;
-	st->done_user_ctx   = done_user_ctx;
-	st->fault_cb        = fault_cb;
+	st->telemetry     = telemetry;
+	st->fw_ctx        = fw_ctx;
+	st->done_cb       = done_cb;
+	st->done_user_ctx = done_user_ctx;
+	st->fault_cb      = fault_cb;
 }
 
 int pvr_async_job_start(struct pvr_async_state *st, enum pvr_async_engine eng,
@@ -145,13 +103,11 @@ static void pvr_complete_engine_job(struct pvr_async_state *st,
 				    enum pvr_async_engine eng, uint64_t now_ts)
 {
 	struct pvr_async_job *job = &st->jobs[eng];
-	struct pvr_async_job snapshot;
 	uint64_t busy;
 
 	job->end_ts      = now_ts;
 	job->active      = false;
 	st->active_mask &= ~(1U << (uint32_t)eng);
-	pvr_copy_job(&snapshot, job);
 
 	if (st->telemetry != NULL && now_ts > job->start_ts) {
 		uint64_t eff_start = job->start_ts;
@@ -165,8 +121,12 @@ static void pvr_complete_engine_job(struct pvr_async_state *st,
 		}
 	}
 
-	if (st->done_cb != NULL)
+	if (st->done_cb != NULL) {
+		struct pvr_async_job snapshot;
+
+		pvr_copy_job(&snapshot, job);
 		st->done_cb(st->done_user_ctx, eng, &snapshot, LGPU_OK);
+	}
 }
 
 bool pvr_mmu_decode_fault(struct pvr_mmu_fault_info *out)
@@ -222,20 +182,22 @@ int pvr_hwr_recover(struct pvr_async_state *st, uint32_t reason,
 			       : LGPU_ERR_TIMEOUT;
 
 	/* 1. Abort all active engine jobs. */
-	for (i = 0U; i < PVR_ASYNC_ENG_COUNT; i++) {
-		if (st->jobs[i].active) {
-			struct pvr_async_job snapshot;
+	if (st->active_mask != 0U) {
+		for (i = 0U; i < PVR_ASYNC_ENG_COUNT; i++) {
+			if (st->jobs[i].active) {
+				st->jobs[i].active = false;
+				if (st->done_cb != NULL) {
+					struct pvr_async_job snapshot;
 
-			pvr_copy_job(&snapshot, &st->jobs[i]);
-			st->jobs[i].active = false;
-			if (st->done_cb != NULL) {
-				st->done_cb(st->done_user_ctx,
-					    (enum pvr_async_engine)i,
-					    &snapshot, abort_status);
+					pvr_copy_job(&snapshot, &st->jobs[i]);
+					st->done_cb(st->done_user_ctx,
+						    (enum pvr_async_engine)i,
+						    &snapshot, abort_status);
+				}
 			}
 		}
+		st->active_mask = 0U;
 	}
-	st->active_mask = 0U;
 
 	/* 2. Flush and invalidate SLC. */
 	pvr_mem_barrier();
@@ -255,14 +217,18 @@ int pvr_hwr_recover(struct pvr_async_state *st, uint32_t reason,
 		rc = -(int)LGPU_ERR_TIMEOUT;
 
 	/* 4. Pulse 3-stage GPU soft-reset (keep MIPS, MMU, BIF1, SLC alive). */
-	pvr_cr_write64(PVR_CR_SOFT_RESET, PVR_CR_SOFT_RESET_ASSERT_VAL);
-	(void)pvr_cr_read32(PVR_CR_SOFT_RESET);
+	{
+		static const uint64_t reset_seq[3] = {
+			PVR_CR_SOFT_RESET_ASSERT_VAL,
+			PVR_CR_SOFT_RESET_STAGE1_VAL,
+			PVR_CR_SOFT_RESET_STAGE2_VAL,
+		};
 
-	pvr_cr_write64(PVR_CR_SOFT_RESET, PVR_CR_SOFT_RESET_STAGE1_VAL);
-	(void)pvr_cr_read32(PVR_CR_SOFT_RESET);
-
-	pvr_cr_write64(PVR_CR_SOFT_RESET, PVR_CR_SOFT_RESET_STAGE2_VAL);
-	(void)pvr_cr_read32(PVR_CR_SOFT_RESET);
+		for (i = 0U; i < 3U; i++) {
+			pvr_cr_write64(PVR_CR_SOFT_RESET, reset_seq[i]);
+			(void)pvr_cr_read32(PVR_CR_SOFT_RESET);
+		}
+	}
 
 	/* 5. Clear pending GPU events and record HWR telemetry. */
 	pvr_cr_write32(PVR_CR_EVENT_CLEAR,
@@ -302,17 +268,15 @@ uint32_t pvr_irq_handle_events(struct pvr_async_state *st, uint64_t now_ts)
 
 	/* Handle MMU page fault first: decode fault bank and trigger HWR. */
 	if ((status & PVR_IRQ_EVT_MMU_PAGE_FAULT) != 0U) {
-		struct pvr_mmu_fault_info fault;
 		uint16_t vm_id = 0U;
 		uint64_t iova = 0ULL;
 		uint64_t hw_st = (uint64_t)status;
 
-		if (pvr_mmu_decode_fault(&fault)) {
-			pvr_copy_fault_info(&st->last_fault, &fault);
-			vm_id          = (uint16_t)fault.cat_base;
-			iova           = fault.fault_iova;
-			hw_st          = ((uint64_t)fault.mmu_status << 32) |
-					 (fault.req_status >> 32);
+		if (pvr_mmu_decode_fault(&st->last_fault)) {
+			vm_id = (uint16_t)st->last_fault.cat_base;
+			iova  = st->last_fault.fault_iova;
+			hw_st = ((uint64_t)st->last_fault.mmu_status << 32) |
+				(st->last_fault.req_status >> 32);
 		}
 
 		(void)pvr_hwr_recover(st, PVR_HWR_REASON_MMU_FAULT,
@@ -361,7 +325,7 @@ int pvr_hwr_poll_watchdog(struct pvr_async_state *st, uint64_t now_ts,
 {
 	uint32_t i;
 
-	if (st == NULL || timeout_ticks == 0ULL)
+	if (st == NULL || st->active_mask == 0U || timeout_ticks == 0ULL)
 		return 0;
 
 	for (i = 0U; i < PVR_ASYNC_ENG_COUNT; i++) {
@@ -373,7 +337,6 @@ int pvr_hwr_poll_watchdog(struct pvr_async_state *st, uint64_t now_ts,
 
 		elapsed = now_ts - job->start_ts;
 		if (elapsed >= timeout_ticks) {
-			struct pvr_mmu_fault_info fault;
 			uint32_t reason = PVR_HWR_REASON_LOCKUP;
 			uint32_t engine = job->lgpu_engine;
 			uint16_t vm_id  = job->vm_id;
@@ -382,14 +345,13 @@ int pvr_hwr_poll_watchdog(struct pvr_async_state *st, uint64_t now_ts,
 					  (elapsed & 0xFFFFFFFFULL);
 			int rc;
 
-			if (pvr_mmu_decode_fault(&fault)) {
-				pvr_copy_fault_info(&st->last_fault, &fault);
-				reason         = PVR_HWR_REASON_MMU_FAULT;
-				engine         = LGPU_ENGINE_MMU;
-				vm_id          = (uint16_t)fault.cat_base;
-				iova           = fault.fault_iova;
-				hw_st          = ((uint64_t)fault.mmu_status << 32) |
-						 (fault.req_status >> 32);
+			if (pvr_mmu_decode_fault(&st->last_fault)) {
+				reason = PVR_HWR_REASON_MMU_FAULT;
+				engine = LGPU_ENGINE_MMU;
+				vm_id  = (uint16_t)st->last_fault.cat_base;
+				iova   = st->last_fault.fault_iova;
+				hw_st  = ((uint64_t)st->last_fault.mmu_status << 32) |
+					 (st->last_fault.req_status >> 32);
 			}
 
 			rc = pvr_hwr_recover(st, reason, engine, vm_id,
@@ -438,11 +400,10 @@ void pvr_mips_remap_init_heap16m(uint64_t heap_pa, uint32_t heap_va,
 
 	/* Map 16 MB firmware heap as four contiguous 4 MB remap windows. */
 	for (i = 0U; i < 4U; i++) {
-		uint64_t pa = heap_pa + ((uint64_t)i * 0x400000ULL);
-		uint32_t va = heap_va + (i * 0x400000U);
-
-		pvr_mips_remap_write(pa, va, base_entry_idx + i,
+		pvr_mips_remap_write(heap_pa, heap_va, base_entry_idx + i,
 				     PVR_MIPS_REMAP_SIZE_4M, os_id, true);
+		heap_pa += 0x400000ULL;
+		heap_va += 0x400000U;
 	}
 }
 
@@ -505,7 +466,7 @@ void pvr_telemetry_sample(struct pvr_telemetry *tel,
 	busy_comp = tel->busy_cycles_compute;
 
 	/* Include active in-flight job cycles within the current window. */
-	if (st != NULL) {
+	if (st != NULL && st->active_mask != 0U) {
 		uint32_t i;
 
 		for (i = 0U; i < PVR_ASYNC_ENG_COUNT; i++) {

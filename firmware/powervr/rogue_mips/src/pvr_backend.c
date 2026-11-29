@@ -77,12 +77,27 @@ static void pvr_tlb_inval_all(void)
 	(void)pvr_poll_zero(PVR_CR_BIFPM_CTRL_INVAL, PVR_BIF_INVAL_ALL);
 }
 
+/* Targeted Rogue CR_SLC_CTRL_FLUSH_INVAL Data Master bitmasks. */
+#define PVR_SLC_FLUSH_DM_PIXEL   0x00000002U
+#define PVR_SLC_FLUSH_DM_VERTEX  0x00000004U
+#define PVR_SLC_FLUSH_DM_COMPUTE 0x00000008U
+#define PVR_SLC_FLUSH_DM_MMU     0x00000010U
+#define PVR_SLC_FLUSH_DM_3D      (PVR_SLC_FLUSH_DM_PIXEL | PVR_SLC_FLUSH_DM_VERTEX)
+
 static void pvr_slc_flush_inval(uint32_t engine)
 {
-	(void)engine;
+	static const uint8_t dm_mask[5] = {
+		PVR_SLC_FLUSH_ALL,        /* LGPU_ENGINE_NONE    (0) */
+		PVR_SLC_FLUSH_DM_COMPUTE, /* LGPU_ENGINE_COMPUTE (1) */
+		PVR_SLC_FLUSH_DM_PIXEL,   /* LGPU_ENGINE_2D      (2) */
+		PVR_SLC_FLUSH_DM_3D,      /* LGPU_ENGINE_3D      (3) */
+		PVR_SLC_FLUSH_DM_MMU,     /* LGPU_ENGINE_MMU     (4) */
+	};
+	uint32_t mask = (engine < 5U) ? (uint32_t)dm_mask[engine] : PVR_SLC_FLUSH_ALL;
+
 	pvr_mem_barrier();
-	pvr_cr_write32(PVR_CR_SLC_CTRL_FLUSH_INVAL, PVR_SLC_FLUSH_ALL);
-	(void)pvr_poll_zero(PVR_CR_SLC_CTRL_FLUSH_INVAL, PVR_SLC_FLUSH_ALL);
+	pvr_cr_write32(PVR_CR_SLC_CTRL_FLUSH_INVAL, mask);
+	(void)pvr_poll_zero(PVR_CR_SLC_CTRL_FLUSH_INVAL, mask);
 	pvr_mem_barrier();
 }
 
@@ -169,22 +184,26 @@ static int pvr_vm_bind(uint16_t vm_id, uint64_t pgd_pa)
 	if ((pgd_pa & 0xFFFULL) != 0ULL)
 		return -(int)LGPU_ERR_INVAL;
 
-	if (slot < 0) {
+	if (slot >= 0) {
+		/* Fast-path: identical (vm_id, pgd_pa) is already active. */
+		if (pvr_slots[slot].pgd_pa == pgd_pa)
+			return 0;
+	} else {
 		for (i = 0U; i < PVR_CAT_BASE_SLOTS; i++) {
 			if (!pvr_slots[i].valid) {
 				slot = (int)i;
 				break;
 			}
 		}
+		if (slot < 0)
+			return -(int)LGPU_ERR_NOMEM;
+		pvr_slots[slot].valid = 1U;
+		pvr_slots[slot].vm_id = vm_id;
 	}
-	if (slot < 0)
-		return -(int)LGPU_ERR_NOMEM;
 
-	pvr_slots[slot].valid  = 1U;
-	pvr_slots[slot].vm_id  = vm_id;
 	pvr_slots[slot].pgd_pa = pgd_pa;
 
-	pvr_cr_write64(PVR_CR_BIF_CAT_BASE0 + (uint32_t)slot * 8U, pgd_pa);
+	pvr_cr_write64(PVR_CR_BIF_CAT_BASE0 + ((uint32_t)slot << 3), pgd_pa);
 	pvr_tlb_inval_all();
 	return 0;
 }
@@ -216,35 +235,36 @@ static int pvr_tlb_flush(uint16_t vm_id, uint64_t iova, uint64_t size)
 	return 0;
 }
 
-static int pvr_submit_compute(uint16_t vm_id, uint64_t desc_iova, uint64_t size)
+static int pvr_kick_and_wait(uint32_t start_reg, uint32_t evt_bit, uint32_t clear_bits)
 {
 	int rc;
 
+	pvr_cr_write32(start_reg, 1U);
+	rc = pvr_poll_set(PVR_CR_EVENT_STATUS, evt_bit);
+	if (rc == 0)
+		pvr_cr_write32(PVR_CR_EVENT_CLEAR, clear_bits);
+	return rc;
+}
+
+static int pvr_submit_compute(uint16_t vm_id, uint64_t desc_iova, uint64_t size)
+{
 	(void)size;
 	if (desc_iova == 0ULL || pvr_find_slot(vm_id) < 0)
 		return -(int)LGPU_ERR_INVAL;
 
-	pvr_cr_write32(PVR_CR_CDM_START, 1U);
-	rc = pvr_poll_set(PVR_CR_EVENT_STATUS, PVR_EVT_CDM_FINISHED);
-	if (rc == 0)
-		pvr_cr_write32(PVR_CR_EVENT_CLEAR, PVR_EVT_CDM_FINISHED);
-	return rc;
+	return pvr_kick_and_wait(PVR_CR_CDM_START, PVR_EVT_CDM_FINISHED,
+				 PVR_EVT_CDM_FINISHED);
 }
 
 static int pvr_submit_2d(uint16_t vm_id, uint64_t desc_iova, uint64_t size)
 {
-	int rc;
-
 	(void)size;
 	if (desc_iova == 0ULL || pvr_find_slot(vm_id) < 0)
 		return -(int)LGPU_ERR_INVAL;
 
 	pvr_cr_write32(PVR_CR_PM_3D_CTRL3, 0U);
-	pvr_cr_write32(PVR_CR_ISP_START_RENDER, 1U);
-	rc = pvr_poll_set(PVR_CR_EVENT_STATUS, PVR_EVT_PIXELBE_END);
-	if (rc == 0)
-		pvr_cr_write32(PVR_CR_EVENT_CLEAR, PVR_EVT_PIXELBE_END);
-	return rc;
+	return pvr_kick_and_wait(PVR_CR_ISP_START_RENDER, PVR_EVT_PIXELBE_END,
+				 PVR_EVT_PIXELBE_END);
 }
 
 static int pvr_submit_3d(uint16_t vm_id, uint64_t geom_iova, uint64_t frag_iova, uint64_t rt_iova)
@@ -256,20 +276,18 @@ static int pvr_submit_3d(uint16_t vm_id, uint64_t geom_iova, uint64_t frag_iova,
 	(void)rt_iova;
 
 	if (geom_iova != 0ULL) {
-		pvr_cr_write32(PVR_CR_VDM_START, 1U);
-		rc = pvr_poll_set(PVR_CR_EVENT_STATUS, PVR_EVT_TA_FINISHED);
+		rc = pvr_kick_and_wait(PVR_CR_VDM_START, PVR_EVT_TA_FINISHED,
+				       PVR_EVT_TA_FINISHED);
 		if (rc != 0)
 			return rc;
-		pvr_cr_write32(PVR_CR_EVENT_CLEAR, PVR_EVT_TA_FINISHED);
 	}
 
 	if (frag_iova != 0ULL) {
 		pvr_cr_write32(PVR_CR_PM_3D_CTRL3, 1U);
-		pvr_cr_write32(PVR_CR_ISP_START_RENDER, 1U);
-		rc = pvr_poll_set(PVR_CR_EVENT_STATUS, PVR_EVT_PIXELBE_END);
+		rc = pvr_kick_and_wait(PVR_CR_ISP_START_RENDER, PVR_EVT_PIXELBE_END,
+				       PVR_EVT_PIXELBE_END | PVR_EVT_PM_3D_MEM_FREE);
 		if (rc != 0)
 			return rc;
-		pvr_cr_write32(PVR_CR_EVENT_CLEAR, PVR_EVT_PIXELBE_END | PVR_EVT_PM_3D_MEM_FREE);
 	}
 
 	return 0;

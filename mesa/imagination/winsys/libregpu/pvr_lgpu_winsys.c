@@ -74,6 +74,7 @@ struct pvr_lgpu_winsys_heap {
 
 struct pvr_lgpu_winsys_bo {
    struct pvr_winsys_bo base;
+   uint64_t mmap_offset;
    uint32_t handle;
    uint32_t flags;
    int ref_count;
@@ -224,7 +225,6 @@ pvr_lgpu_stage_upload(struct pvr_lgpu_winsys *lgpu_ws,
 {
    uint64_t aligned_len;
    uint64_t offset;
-   uint64_t iova;
 
    if (!data || len == 0 || !lgpu_ws->stage_bo || !lgpu_ws->stage_bo->map)
       return 0;
@@ -241,12 +241,10 @@ pvr_lgpu_stage_upload(struct pvr_lgpu_winsys *lgpu_ws,
    offset = lgpu_ws->stage_offset;
    lgpu_ws->stage_offset += aligned_len;
 
-   memcpy((uint8_t *)lgpu_ws->stage_bo->map + offset, data, len);
-   iova = lgpu_ws->stage_vma->dev_addr.addr + offset;
-
    pthread_mutex_unlock(&lgpu_ws->stage_lock);
 
-   return iova;
+   memcpy((uint8_t *)lgpu_ws->stage_bo->map + offset, data, len);
+   return lgpu_ws->stage_vma->dev_addr.addr + offset;
 }
 
 static inline struct pvr_lgpu_winsys_bo *
@@ -264,6 +262,15 @@ static void pvr_lgpu_bo_acquire(struct pvr_lgpu_winsys_bo *lgpu_bo)
 static void pvr_lgpu_bo_release(struct pvr_lgpu_winsys_bo *lgpu_bo)
 {
    struct pvr_lgpu_winsys *lgpu_ws = to_pvr_lgpu_winsys(lgpu_bo->base.ws);
+   int ref;
+
+   /* Lock-free fast path when this is not the final reference. */
+   ref = p_atomic_read(&lgpu_bo->ref_count);
+   while (ref > 1) {
+      if (p_atomic_cmpxchg(&lgpu_bo->ref_count, ref, ref - 1) == ref)
+         return;
+      ref = p_atomic_read(&lgpu_bo->ref_count);
+   }
 
    u_rwlock_rdlock(&lgpu_ws->dmabuf_bo_lock);
 
@@ -400,6 +407,7 @@ pvr_lgpu_winsys_buffer_create(struct pvr_winsys *ws,
    lgpu_bo->base.size = size;
    lgpu_bo->base.map = NULL;
    lgpu_bo->base.is_imported = false;
+   lgpu_bo->mmap_offset = 0;
    lgpu_bo->handle = args.handle;
    lgpu_bo->flags = flags;
    p_atomic_set(&lgpu_bo->ref_count, 1);
@@ -438,28 +446,33 @@ pvr_lgpu_winsys_buffer_get_fd(struct pvr_winsys_bo *bo, int *const fd_out)
 static VkResult pvr_lgpu_winsys_buffer_map(struct pvr_winsys_bo *bo, void *addr)
 {
    struct pvr_lgpu_winsys_bo *lgpu_bo = to_pvr_lgpu_winsys_bo(bo);
-   struct drm_lgpu_bo_mmap_offset args = {
-      .handle = lgpu_bo->handle,
-   };
    void *map = NULL;
    VkResult result;
 
    assert(!bo->map);
 
-   result = pvr_ioctlf(bo->ws->render_fd,
-                       DRM_IOCTL_LGPU_BO_MMAP_OFFSET,
-                       &args,
-                       VK_ERROR_MEMORY_MAP_FAILED,
-                       "Failed to get LibreGPU BO mmap offset");
-   if (result != VK_SUCCESS)
-      return result;
+   if (!lgpu_bo->mmap_offset) {
+      struct drm_lgpu_bo_mmap_offset args = {
+         .handle = lgpu_bo->handle,
+      };
+
+      result = pvr_ioctlf(bo->ws->render_fd,
+                          DRM_IOCTL_LGPU_BO_MMAP_OFFSET,
+                          &args,
+                          VK_ERROR_MEMORY_MAP_FAILED,
+                          "Failed to get LibreGPU BO mmap offset");
+      if (result != VK_SUCCESS)
+         return result;
+
+      lgpu_bo->mmap_offset = args.offset;
+   }
 
    result = pvr_mmap(addr,
                      bo->size,
                      PROT_READ | PROT_WRITE,
                      MAP_SHARED,
                      bo->ws->render_fd,
-                     (off_t)args.offset,
+                     (off_t)lgpu_bo->mmap_offset,
                      &map);
    if (result != VK_SUCCESS)
       return result;
@@ -785,8 +798,8 @@ pvr_lgpu_winsys_render_submit(
    if (result != VK_SUCCESS)
       return result;
 
-   lgpu_ws->last_fence_id = req.fence_id;
-   lgpu_ws->last_fence_val = req.fence_val;
+   p_atomic_set(&lgpu_ws->last_fence_id, req.fence_id);
+   p_atomic_set(&lgpu_ws->last_fence_val, req.fence_val);
 
    /* Propagate completion to geometry syncobj when both syncs are provided. */
    if (signal_sync_geom && signal_sync_frag) {
@@ -872,8 +885,8 @@ pvr_lgpu_winsys_compute_submit(
    if (result != VK_SUCCESS)
       return result;
 
-   lgpu_ws->last_fence_id = req.fence_id;
-   lgpu_ws->last_fence_val = req.fence_val;
+   p_atomic_set(&lgpu_ws->last_fence_id, req.fence_id);
+   p_atomic_set(&lgpu_ws->last_fence_val, req.fence_val);
 
    return VK_SUCCESS;
 }
@@ -952,8 +965,8 @@ pvr_lgpu_winsys_transfer_submit(
       if (result != VK_SUCCESS)
          return result;
 
-      lgpu_ws->last_fence_id = req.fence_id;
-      lgpu_ws->last_fence_val = req.fence_val;
+      p_atomic_set(&lgpu_ws->last_fence_id, req.fence_id);
+      p_atomic_set(&lgpu_ws->last_fence_val, req.fence_val);
    }
 
    return VK_SUCCESS;
@@ -965,11 +978,39 @@ pvr_lgpu_winsys_null_job_submit(struct pvr_winsys *ws,
                                 uint32_t wait_count,
                                 struct vk_sync_signal *signal_sync)
 {
-   struct drm_syncobj_create create_args = {
-      .flags = wait_count == 0 ? DRM_SYNCOBJ_CREATE_SIGNALED : 0U,
-   };
+   struct drm_syncobj_create create_args = { 0 };
    struct drm_syncobj_destroy destroy_args = { 0 };
    VkResult result;
+
+   if (wait_count == 0) {
+      uint32_t handle = vk_sync_as_drm_syncobj(signal_sync->sync)->syncobj;
+
+      if (signal_sync->signal_value == 0) {
+         struct drm_syncobj_array args = {
+            .handles = (uintptr_t)&handle,
+            .count_handles = 1U,
+         };
+
+         return pvr_ioctlf(ws->render_fd,
+                           DRM_IOCTL_SYNCOBJ_SIGNAL,
+                           &args,
+                           VK_ERROR_OUT_OF_DEVICE_MEMORY,
+                           "Failed to signal null job syncobj");
+      } else {
+         uint64_t point = signal_sync->signal_value;
+         struct drm_syncobj_timeline_array args = {
+            .handles = (uintptr_t)&handle,
+            .points = (uintptr_t)&point,
+            .count_handles = 1U,
+         };
+
+         return pvr_ioctlf(ws->render_fd,
+                           DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL,
+                           &args,
+                           VK_ERROR_OUT_OF_DEVICE_MEMORY,
+                           "Failed to signal timeline null job syncobj");
+      }
+   }
 
    if (wait_count == 1) {
       struct drm_syncobj_transfer xfer = {
@@ -1049,10 +1090,6 @@ pvr_lgpu_winsys_device_info_init(struct pvr_winsys *ws,
    uint32_t fw_major;
    uint32_t fw_minor;
    int ret;
-
-   /* Refresh live info from the kernel driver. */
-   if (pvr_lgpu_query_device_info(ws->render_fd, &lgpu_ws->info) != VK_SUCCESS)
-      mesa_logw("LibreGPU info refresh failed; using cached boot info\n");
 
    ret = pvr_device_info_init(dev_info, info->device_id);
    if (ret) {
