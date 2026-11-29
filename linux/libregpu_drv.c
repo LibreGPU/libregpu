@@ -102,6 +102,12 @@ static void lgpu_drain_events(struct lgpu_device *ldev)
 		} else if (unlikely(e->op == LGPU_EVT_FAULT)) {
 			dev_err(ldev->dev, "GPU fault vm=%u engine=%u iova=0x%llx status=0x%llx\n",
 				e->vm_id, e->engine, e->arg0, e->arg1);
+		} else if (unlikely(e->op == LGPU_EVT_FENCE_SIGNAL && e->status != LGPU_OK)) {
+			dev_err(ldev->dev, "GPU cmd error engine=%u fence=%u:%llu status=%u\n",
+				e->engine, e->fence_id, e->fence_val, e->status);
+			if (ldev->fences && e->fence_id < LGPU_MAX_FENCES &&
+			    e->fence_val > READ_ONCE(ldev->fences[e->fence_id]))
+				WRITE_ONCE(ldev->fences[e->fence_id], e->fence_val);
 		}
 		head++;
 	} while (head != tail);
@@ -265,6 +271,74 @@ static int lgpu_ioctl_bo_mmap_offset(struct drm_device *drm, void *data, struct 
 	return ret;
 }
 
+static int lgpu_ioctl_vm_map(struct drm_device *drm, void *data, struct drm_file *file)
+{
+	struct lgpu_device *ldev = container_of(drm, struct lgpu_device, drm);
+	struct drm_lgpu_vm_map *req = data;
+	struct drm_gem_object *obj;
+	struct drm_gem_dma_object *dma_obj;
+	struct lgpu_cmd cmd = {
+		.op    = LGPU_OP_TLB_FLUSH,
+		.vm_id = 0U,
+		.arg0  = req->iova,
+		.arg1  = req->size,
+	};
+	int ret;
+
+	if (unlikely(!ldev->cb))
+		return -ENODEV;
+	if (!ldev->transport || !ldev->transport->vm_map)
+		return -EOPNOTSUPP;
+	if (!req->size || !PAGE_ALIGNED(req->iova) || !PAGE_ALIGNED(req->size) ||
+	    !PAGE_ALIGNED(req->bo_offset))
+		return -EINVAL;
+
+	obj = drm_gem_object_lookup(file, req->handle);
+	if (!obj)
+		return -ENOENT;
+
+	if (req->bo_offset > obj->size || req->size > obj->size - req->bo_offset) {
+		drm_gem_object_put(obj);
+		return -EINVAL;
+	}
+
+	dma_obj = to_drm_gem_dma_obj(obj);
+	ret = ldev->transport->vm_map(ldev, req->iova, dma_obj->dma_addr + req->bo_offset,
+				      req->size, req->flags);
+	drm_gem_object_put(obj);
+	if (ret)
+		return ret;
+
+	return lgpu_submit_cmd(ldev, &cmd);
+}
+
+static int lgpu_ioctl_vm_unmap(struct drm_device *drm, void *data, struct drm_file *file)
+{
+	struct lgpu_device *ldev = container_of(drm, struct lgpu_device, drm);
+	struct drm_lgpu_vm_unmap *req = data;
+	struct lgpu_cmd cmd = {
+		.op    = LGPU_OP_TLB_FLUSH,
+		.vm_id = 0U,
+		.arg0  = req->iova,
+		.arg1  = req->size,
+	};
+	int ret;
+
+	(void)file;
+	if (unlikely(!ldev->cb))
+		return -ENODEV;
+	if (!ldev->transport || !ldev->transport->vm_unmap)
+		return -EOPNOTSUPP;
+	if (!req->size || !PAGE_ALIGNED(req->iova) || !PAGE_ALIGNED(req->size))
+		return -EINVAL;
+
+	ret = ldev->transport->vm_unmap(ldev, req->iova, req->size);
+	if (ret)
+		return ret;
+
+	return lgpu_submit_cmd(ldev, &cmd);
+}
+
 static int lgpu_ioctl_bo_madvise(struct drm_device *drm, void *data, struct drm_file *file)
 {
 	struct drm_lgpu_bo_madvise *req = data;
@@ -294,7 +368,7 @@ static int lgpu_ioctl_submit(struct drm_device *drm, void *data, struct drm_file
 	struct lgpu_fence *lf = NULL;
 	struct lgpu_cmd cmd = { 0 };
 	unsigned long irqflags;
-	u64 caps, fence_val;
+	u64 caps, fence_val, arg0, arg1, arg2;
 	u32 fence_id, tail;
 	int ret;
 
@@ -323,6 +397,41 @@ static int lgpu_ioctl_submit(struct drm_device *drm, void *data, struct drm_file
 		break;
 	default:
 		return -EINVAL;
+	}
+
+	arg0 = req->arg0;
+	arg1 = req->arg1;
+	arg2 = req->arg2;
+	if (ldev->transport && ldev->transport->vm_translate) {
+		dma_addr_t pa = 0;
+
+		if (req->engine == LGPU_ENGINE_2D) {
+			if (arg0 != 0ULL) {
+				ret = ldev->transport->vm_translate(ldev, arg0, &pa);
+				if (ret)
+					return ret;
+				arg0 = (u64)pa;
+			}
+		} else if (req->engine == LGPU_ENGINE_3D) {
+			if (arg0 != 0ULL) {
+				ret = ldev->transport->vm_translate(ldev, arg0, &pa);
+				if (ret)
+					return ret;
+				arg0 = (u64)pa;
+			}
+			if (arg1 != 0ULL) {
+				ret = ldev->transport->vm_translate(ldev, arg1, &pa);
+				if (ret)
+					return ret;
+				arg1 = (u64)pa;
+			}
+			if (arg2 != 0ULL) {
+				ret = ldev->transport->vm_translate(ldev, arg2, &pa);
+				if (ret)
+					return ret;
+				arg2 = (u64)pa;
+			}
+		}
 	}
 
 	if (req->in_syncobj) {
@@ -365,9 +474,9 @@ static int lgpu_ioctl_submit(struct drm_device *drm, void *data, struct drm_file
 			     (req->priority & LGPU_CMD_PRIO_MASK));
 	cmd.vm_id    = 0U;
 	cmd.fence_id = (u16)fence_id;
-	cmd.arg0     = req->arg0;
-	cmd.arg1     = req->arg1;
-	cmd.arg2     = req->arg2;
+	cmd.arg0     = arg0;
+	cmd.arg1     = arg1;
+	cmd.arg2     = arg2;
 	cmd.arg3     = req->arg3;
 
 	spin_lock_irqsave(&ldev->ring_lock, irqflags);
@@ -490,6 +599,8 @@ static const struct drm_ioctl_desc lgpu_ioctls[] = {
 	DRM_IOCTL_DEF_DRV(LGPU_GET_INFO,       lgpu_ioctl_get_info,       DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(LGPU_BO_CREATE,      lgpu_ioctl_bo_create,      DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(LGPU_BO_MMAP_OFFSET, lgpu_ioctl_bo_mmap_offset, DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF_DRV(LGPU_VM_MAP,         lgpu_ioctl_vm_map,         DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF_DRV(LGPU_VM_UNMAP,       lgpu_ioctl_vm_unmap,       DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(LGPU_SUBMIT,         lgpu_ioctl_submit,         DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(LGPU_WAIT_FENCE,     lgpu_ioctl_wait_fence,     DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(LGPU_PING,           lgpu_ioctl_ping,           DRM_RENDER_ALLOW),
@@ -596,6 +707,32 @@ int lgpu_core_probe(struct platform_device *pdev, const struct lgpu_transport_op
 	}
 
 	lgpu_drain_events(ldev);
+
+	if (ops->vm_init) {
+		dma_addr_t pgd_dma = 0;
+		struct lgpu_cmd vm_cmd = {
+			.op    = LGPU_OP_VM_BIND,
+			.vm_id = 0U,
+		};
+
+		ret = ops->vm_init(ldev, &pgd_dma);
+		if (ret)
+			goto err_mcu;
+
+		vm_cmd.arg0 = (u64)pgd_dma;
+		if (ops->vm_get_pm_cats) {
+			dma_addr_t vce = 0, te = 0, alist = 0;
+
+			ops->vm_get_pm_cats(ldev, &vce, &te, &alist);
+			vm_cmd.arg1 = (u64)vce;
+			vm_cmd.arg2 = (u64)te;
+			vm_cmd.arg3 = (u64)alist;
+		}
+		ret = lgpu_submit_cmd(ldev, &vm_cmd);
+		if (ret)
+			goto err_mcu;
+	}
+
 	dev_info(dev, "LibreGPU v%u.%u READY: vendor=%u dev=0x%016llx engines=0x%llx features=0x%llx\n",
 		 ldev->cb->abi_major, ldev->cb->abi_minor, ldev->cb->vendor_id,
 		 ldev->cb->device_id, ldev->cb->caps_engines, ldev->cb->caps_features);
@@ -615,6 +752,8 @@ err_autosuspend:
 err_mcu:
 	if (ops->stop_mcu)
 		ops->stop_mcu(ldev);
+	if (ops->vm_fini)
+		ops->vm_fini(ldev);
 err_shm:
 	dma_free_coherent(dev, LGPU_SHM_TOTAL_SIZE, ldev->shm_cpu, ldev->shm_dma);
 err_pm_put:
@@ -633,6 +772,8 @@ void lgpu_core_remove(struct platform_device *pdev)
 	drm_dev_unregister(&ldev->drm);
 	if (ldev->transport && ldev->transport->stop_mcu)
 		ldev->transport->stop_mcu(ldev);
+	if (ldev->transport && ldev->transport->vm_fini)
+		ldev->transport->vm_fini(ldev);
 
 	spin_lock_irqsave(&ldev->ring_lock, flags);
 	list_for_each_entry_safe(lf, tmp, &ldev->pending_fences, link) {

@@ -41,21 +41,22 @@
 
 /*
  * Default virtual address space layout for LibreGPU PowerVR targets.
- * All regions fit within a 36-bit or 40-bit GPU VA space and stay non-zero.
+ * Placed above 512 GiB (0x8000000000) to avoid colliding with the PowerVR
+ * Parameter Manager's lower 512 GiB internal virtual address window.
  */
 #define LGPU_HEAP_CARVEOUT_SIZE       UINT64_C(0x000010000) /* 64 KiB */
-#define LGPU_HEAP_GENERAL_BASE        UINT64_C(0x010000000)
-#define LGPU_HEAP_GENERAL_SIZE        UINT64_C(0x400000000) /* 16 GiB */
-#define LGPU_HEAP_PDS_BASE            UINT64_C(0x500000000)
-#define LGPU_HEAP_PDS_SIZE            UINT64_C(0x100000000) /* 4 GiB */
-#define LGPU_HEAP_USC_BASE            UINT64_C(0x600000000)
-#define LGPU_HEAP_USC_SIZE            UINT64_C(0x100000000) /* 4 GiB */
-#define LGPU_HEAP_VIS_TEST_BASE       UINT64_C(0x700000000)
-#define LGPU_HEAP_VIS_TEST_SIZE       UINT64_C(0x020000000) /* 512 MiB */
-#define LGPU_HEAP_TRANSFER_FRAG_BASE  UINT64_C(0x740000000)
-#define LGPU_HEAP_TRANSFER_FRAG_SIZE  UINT64_C(0x020000000) /* 512 MiB */
-#define LGPU_HEAP_RGN_HDR_BASE        UINT64_C(0x800000000)
-#define LGPU_HEAP_RGN_HDR_SIZE        UINT64_C(0x040000000) /* 1 GiB */
+#define LGPU_HEAP_GENERAL_BASE        UINT64_C(0x8000000000)
+#define LGPU_HEAP_GENERAL_SIZE        UINT64_C(0x4000000000) /* 256 GiB */
+#define LGPU_HEAP_PDS_BASE            UINT64_C(0xDA00000000)
+#define LGPU_HEAP_PDS_SIZE            UINT64_C(0x0100000000) /* 4 GiB */
+#define LGPU_HEAP_RGN_HDR_BASE        UINT64_C(0xDBF0000000)
+#define LGPU_HEAP_RGN_HDR_SIZE        UINT64_C(0x0040000000) /* 1 GiB */
+#define LGPU_HEAP_USC_BASE            UINT64_C(0xE000000000)
+#define LGPU_HEAP_USC_SIZE            UINT64_C(0x0100000000) /* 4 GiB */
+#define LGPU_HEAP_TRANSFER_FRAG_BASE  UINT64_C(0xE400000000)
+#define LGPU_HEAP_TRANSFER_FRAG_SIZE  UINT64_C(0x0020000000) /* 512 MiB */
+#define LGPU_HEAP_VIS_TEST_BASE       UINT64_C(0xE800000000)
+#define LGPU_HEAP_VIS_TEST_SIZE       UINT64_C(0x0020000000) /* 512 MiB */
 
 /* Staging ring for firmware command streams passed to DRM_IOCTL_LGPU_SUBMIT. */
 #define LGPU_STAGE_RING_SIZE          UINT64_C(0x10000) /* 64 KiB */
@@ -67,6 +68,119 @@
 #define LGPU_DEFAULT_SHARED_BYTES     16384U
 #define LGPU_DEFAULT_MAX_COEFFS       16384U
 #define LGPU_DEFAULT_CDM_LOCAL_REGS   4096U
+
+/* PowerVR Rogue MIPS firmware ABI constants (must match pvr_engines.h). */
+#define LGPU_PVR_EVENT_PIXEL_PDS_CODE_3D_CONST 0x00000080U
+#define LGPU_PVR_GEOM_FLAG_FIRSTKICK           (1U << 0)
+#define LGPU_PVR_GEOM_FLAG_LASTKICK            (1U << 1)
+#define LGPU_PVR_FRAG_FLAG_DISABLE_PIXELMERGE  (1U << 15)
+
+/* TQ_3D 2D transfer job descriptor (matches struct pvr_tq3d_job). */
+struct lgpu_pvr_tq3d_job {
+   uint32_t usc_pixel_output_ctrl;
+   uint32_t usc_clear_register[4];
+   uint32_t frag_screen;
+   uint32_t isp_mtile_size;
+   uint64_t isp_mtile_base;
+   uint32_t isp_rgn_stride;
+   uint32_t isp_render;
+   uint32_t isp_rgn;
+   uint64_t isp_render_origin;
+   uint32_t isp_ctl;
+   uint32_t isp_aa;
+   uint32_t isp_bgobjvals;
+   uint64_t pds_bgnd0_base;
+   uint64_t pds_bgnd1_base;
+   uint64_t pds_bgnd3_sizeinfo;
+   uint32_t event_pixel_pds_code;
+   uint32_t event_pixel_pds_data;
+   uint32_t event_pixel_pds_info;
+   uint64_t pbe_word0[3];
+   uint64_t pbe_word1[3];
+};
+static_assert(sizeof(struct lgpu_pvr_tq3d_job) == 168,
+              "lgpu_pvr_tq3d_job must match pvr_engines.h");
+
+/* PM freelist descriptor (matches struct pvr_pm_freelist). */
+struct lgpu_pvr_pm_freelist {
+   uint64_t base_dev_addr;
+   uint64_t current_dev_addr;
+   uint32_t current_stack_top;
+   uint32_t current_pages;
+   uint32_t max_pages;
+   uint32_t grow_pages;
+   uint32_t allocated_page_count;
+   uint32_t allocated_mmu_page_count;
+};
+static_assert(sizeof(struct lgpu_pvr_pm_freelist) == 40,
+              "lgpu_pvr_pm_freelist must match pvr_engines.h");
+
+/* Per-RT PM context state (matches struct pvr_pm_state). */
+struct lgpu_pvr_pm_state {
+   struct lgpu_pvr_pm_freelist local_fl;
+   struct lgpu_pvr_pm_freelist global_fl;
+   uint64_t vheap_table_dev_addr;
+   uint64_t mlist_dev_addr;
+   uint64_t vce_cat_base;
+   uint64_t te_cat_base;
+   uint64_t alist_cat_base;
+   uint64_t alist_stack_ptr;
+   uint32_t mlist_stack_ptr;
+   uint32_t rta_index;
+   uint32_t rta_active_targets;
+   uint32_t partial_render_count;
+   uint32_t oom_count;
+};
+static_assert(sizeof(struct lgpu_pvr_pm_state) == 152,
+              "lgpu_pvr_pm_state must match pvr_engines.h");
+
+/* Combined 3D GEOM + FRAG job descriptor (matches struct pvr_3d_job). */
+struct lgpu_pvr_3d_job {
+   uint64_t vdm_ctrl_stream_base;
+   uint64_t vdm_call_stack_pointer;
+   uint64_t vdm_store_task[3];
+   uint64_t vdm_resume_task[3];
+   uint64_t geom_tpu_border_colour_table;
+   uint32_t ppp_ctrl;
+   uint32_t screen_pixel_max;
+   uint64_t multi_sample_ctl;
+   uint32_t te_psg;
+   uint32_t te_aa;
+   uint32_t te_mtile1;
+   uint32_t te_mtile2;
+   uint32_t te_screen;
+   uint32_t te_mtile_stride;
+   uint32_t te_tpc_stride;
+   uint64_t rgn_header_dev_addr;
+   uint64_t tail_ptrs_dev_addr;
+   uint64_t rtc_dev_addr;
+   uint32_t geom_view_idx;
+   uint32_t geom_flags;
+
+   uint32_t usc_pixel_output_ctrl;
+   uint32_t usc_clear_register[4];
+   uint32_t frag_view_idx;
+   uint32_t isp_mtile_size;
+   uint32_t rgn_header_size;
+   uint64_t isp_scissor_base;
+   uint64_t isp_dbias_base;
+   uint32_t isp_bgobjdepth;
+   uint32_t isp_bgobjvals;
+   uint32_t isp_aa;
+   uint32_t isp_ctl;
+   uint64_t isp_zlsctl;
+   uint64_t isp_zload_store_base;
+   uint64_t isp_stencil_load_store_base;
+   uint32_t event_pixel_pds_data;
+   uint32_t event_pixel_pds_info;
+   uint64_t pbe_word0[8];
+   uint64_t pbe_word1[8];
+   uint64_t frag_tpu_border_colour_table;
+   uint64_t pds_bgnd[3];
+   uint32_t frag_flags;
+};
+static_assert(sizeof(struct lgpu_pvr_3d_job) == 416,
+              "lgpu_pvr_3d_job must match pvr_engines.h");
 
 struct pvr_lgpu_winsys_heap {
    struct pvr_winsys_heap base;
@@ -87,24 +201,47 @@ struct pvr_lgpu_winsys_vma {
 struct pvr_lgpu_winsys_free_list {
    struct pvr_winsys_free_list base;
    struct pvr_winsys_vma *vma;
+   struct pvr_lgpu_winsys_free_list *parent;
    uint32_t initial_num_pages;
    uint32_t max_num_pages;
+   uint32_t grow_num_pages;
 };
 
 struct pvr_lgpu_winsys_rt_dataset {
    struct pvr_winsys_rt_dataset base;
+   struct pvr_lgpu_winsys_free_list *local_fl;
    uint32_t width;
    uint32_t height;
    uint32_t samples;
    uint16_t layers;
+   uint32_t screen_pixel_max;
+   uint64_t multi_sample_ctl;
+   uint32_t te_aa;
+   uint32_t te_mtile1;
+   uint32_t te_mtile2;
+   uint32_t te_screen;
+   uint32_t te_mtile_stride;
+   uint32_t te_tpc_stride;
+   uint32_t isp_mtile_size;
+   uint32_t rgn_header_size;
+   pvr_dev_addr_t vheap_table_dev_addr;
+   pvr_dev_addr_t rtc_dev_addr;
    pvr_dev_addr_t tpc_dev_addr;
+   pvr_dev_addr_t pm_mlist_dev_addr[ROGUE_NUM_RTDATAS];
    pvr_dev_addr_t rgn_header_dev_addr[ROGUE_NUM_RTDATAS];
+   struct pvr_winsys_bo *pm_cat_bo;
+   struct pvr_winsys_vma *pm_cat_vma;
+   uint64_t vce_cat_base;
+   uint64_t te_cat_base;
+   uint64_t alist_cat_base;
 };
 
 struct pvr_lgpu_winsys_render_ctx {
    struct pvr_winsys_render_ctx base;
    uint32_t priority;
    pvr_dev_addr_t vdm_callstack_addr;
+   uint64_t vdm_store_task[3];
+   uint64_t vdm_resume_task[3];
 };
 
 struct pvr_lgpu_winsys_compute_ctx {
@@ -230,10 +367,14 @@ pvr_lgpu_stage_upload(struct pvr_lgpu_winsys *lgpu_ws,
       return 0;
 
    aligned_len = ALIGN_POT((uint64_t)len, LGPU_STAGE_SLOT_ALIGN);
-   if (aligned_len > LGPU_STAGE_RING_SIZE)
+   if (aligned_len > 4096U || aligned_len > LGPU_STAGE_RING_SIZE)
       return 0;
 
    pthread_mutex_lock(&lgpu_ws->stage_lock);
+
+   /* Keep every staged descriptor within one 4 KiB page for firmware REMAP4. */
+   if ((lgpu_ws->stage_offset & 0xFFFU) + aligned_len > 4096U)
+      lgpu_ws->stage_offset = ALIGN_POT(lgpu_ws->stage_offset, 4096U);
 
    if (lgpu_ws->stage_offset + aligned_len > LGPU_STAGE_RING_SIZE)
       lgpu_ws->stage_offset = 0;
@@ -390,7 +531,7 @@ pvr_lgpu_winsys_buffer_create(struct pvr_winsys *ws,
       return pvr_lgpu_display_buffer_create(lgpu_ws, size, bo_out);
 
    args.size = size;
-   args.flags = flags;
+   args.flags = 0U;
 
    result = pvr_ioctlf(ws->render_fd,
                        DRM_IOCTL_LGPU_BO_CREATE,
@@ -581,6 +722,7 @@ static VkResult pvr_lgpu_winsys_vma_map(struct pvr_winsys_vma *vma,
 {
    struct pvr_lgpu_winsys_bo *lgpu_bo = to_pvr_lgpu_winsys_bo(bo);
    const uint32_t virt_offset = offset & (vma->heap->page_size - 1U);
+   const uint64_t bo_page_offset = offset & ~((uint64_t)vma->heap->page_size - 1U);
    const uint64_t aligned_size =
       ALIGN_POT(virt_offset + size, vma->heap->page_size);
    struct drm_lgpu_vm_map args = {
@@ -588,6 +730,7 @@ static VkResult pvr_lgpu_winsys_vma_map(struct pvr_winsys_vma *vma,
       .flags = lgpu_bo->flags,
       .iova = vma->dev_addr.addr,
       .size = aligned_size,
+      .bo_offset = bo_page_offset,
    };
    VkResult result;
 
@@ -638,14 +781,312 @@ static void pvr_lgpu_winsys_vma_unmap(struct pvr_winsys_vma *vma)
    vma->bo = NULL;
 }
 
+static inline bool
+pvr_lgpu_stream_read_u32(const uint8_t *stream,
+                         uint32_t len,
+                         uint32_t *off,
+                         uint32_t *out)
+{
+   if (*off + sizeof(uint32_t) > len)
+      return false;
+
+   memcpy(out, stream + *off, sizeof(uint32_t));
+   *off += sizeof(uint32_t);
+   return true;
+}
+
+static inline bool
+pvr_lgpu_stream_read_u64(const uint8_t *stream,
+                         uint32_t len,
+                         uint32_t *off,
+                         uint64_t *out)
+{
+   if (*off + sizeof(uint64_t) > len)
+      return false;
+
+   memcpy(out, stream + *off, sizeof(uint64_t));
+   *off += sizeof(uint64_t);
+   return true;
+}
+
+static uint64_t pvr_lgpu_multisamplectl(uint32_t samples)
+{
+   switch (samples) {
+   case 2U:
+      return UINT64_C(0x00000000000044CC);
+   case 4U:
+      return UINT64_C(0x00000000EA2A6E26);
+   case 8U:
+      return UINT64_C(0x1FFB71D3359DB759);
+   case 1U:
+   default:
+      return UINT64_C(0x0000000000000088);
+   }
+}
+
+static void pvr_lgpu_rt_init_regs(struct pvr_lgpu_winsys_rt_dataset *rt,
+                                  const struct pvr_device_info *dev_info)
+{
+   const uint32_t tile_x = PVR_GET_FEATURE_VALUE(dev_info, tile_size_x, 32U);
+   const uint32_t tile_y = PVR_GET_FEATURE_VALUE(dev_info, tile_size_y, 32U);
+   const uint32_t spp =
+      PVR_GET_FEATURE_VALUE(dev_info, isp_samples_per_pixel, 1U);
+   const uint32_t num_tiles_x = DIV_ROUND_UP(rt->width, tile_x);
+   const uint32_t num_tiles_y = DIV_ROUND_UP(rt->height, tile_y);
+   uint32_t mtile_x1, mtile_x2, mtile_x3;
+   uint32_t mtile_y1, mtile_y2, mtile_y3;
+   uint32_t x_tile_max, y_tile_max;
+   uint32_t te_aa = 0U;
+   uint32_t isp_x, isp_y;
+
+   if (PVR_HAS_FEATURE(dev_info, simple_internal_parameter_format)) {
+      mtile_x1 = DIV_ROUND_UP(num_tiles_x, 8U) * 2U;
+      mtile_y1 = DIV_ROUND_UP(num_tiles_y, 8U) * 2U;
+      mtile_x2 = 0U;
+      mtile_x3 = 0U;
+      mtile_y2 = 0U;
+      mtile_y3 = 0U;
+      x_tile_max = ALIGN_POT(num_tiles_x, 2U) - 1U;
+      y_tile_max = ALIGN_POT(num_tiles_y, 2U) - 1U;
+   } else {
+      mtile_x1 = ALIGN_POT(DIV_ROUND_UP(num_tiles_x, 4U), 4U);
+      mtile_y1 = ALIGN_POT(DIV_ROUND_UP(num_tiles_y, 4U), 4U);
+      mtile_x2 = mtile_x1 * 2U;
+      mtile_x3 = mtile_x1 * 3U;
+      mtile_y2 = mtile_y1 * 2U;
+      mtile_y3 = mtile_y1 * 3U;
+      x_tile_max = num_tiles_x - 1U;
+      y_tile_max = num_tiles_y - 1U;
+   }
+
+   isp_x = mtile_x1;
+   isp_y = mtile_y1;
+   if (spp == 1U) {
+      if (rt->samples >= 2U) {
+         te_aa |= (1U << 2); /* y */
+         isp_y <<= 1;
+      }
+      if (rt->samples >= 4U) {
+         te_aa |= (1U << 1); /* x */
+         isp_x <<= 1;
+      }
+   } else if (spp == 2U) {
+      if (rt->samples >= 2U)
+         te_aa |= (1U << 0); /* x2 */
+      if (rt->samples >= 4U) {
+         te_aa |= (1U << 2); /* y */
+         isp_y <<= 1;
+      }
+      if (rt->samples >= 8U) {
+         te_aa |= (1U << 1); /* x */
+         isp_x <<= 1;
+      }
+   } else if (spp == 4U) {
+      if (rt->samples >= 2U)
+         te_aa |= (1U << 0); /* x2 */
+      if (rt->samples >= 4U)
+         te_aa |= (1U << 3); /* y2 */
+      if (rt->samples >= 8U) {
+         te_aa |= (1U << 2); /* y */
+         isp_y <<= 1;
+      }
+   }
+
+   rt->screen_pixel_max =
+      (((rt->height - 1U) & 0x7FFFU) << 16) | ((rt->width - 1U) & 0x7FFFU);
+   rt->multi_sample_ctl = pvr_lgpu_multisamplectl(rt->samples);
+   rt->te_aa = te_aa;
+   rt->te_mtile1 = ((mtile_x1 & 0x1FFU) << 18) | ((mtile_x2 & 0x1FFU) << 9) |
+                   (mtile_x3 & 0x1FFU);
+   rt->te_mtile2 = ((mtile_y1 & 0x1FFU) << 18) | ((mtile_y2 & 0x1FFU) << 9) |
+                   (mtile_y3 & 0x1FFU);
+   rt->te_screen = ((y_tile_max & 0x1FFU) << 12) | (x_tile_max & 0x1FFU);
+   rt->te_mtile_stride = mtile_x1 * mtile_y1;
+   rt->isp_mtile_size = ((isp_x & 0x3FFU) << 16) | (isp_y & 0x3FFU);
+}
+
+static void pvr_lgpu_fill_pm_freelist(struct lgpu_pvr_pm_freelist *dst,
+                                      const struct pvr_lgpu_winsys_free_list *fl)
+{
+   if (!fl || !fl->vma)
+      return;
+
+   dst->base_dev_addr = fl->vma->dev_addr.addr;
+   dst->current_dev_addr = fl->vma->dev_addr.addr;
+   dst->current_stack_top =
+      fl->initial_num_pages ? (fl->initial_num_pages - 1U) : 0U;
+   dst->current_pages = fl->initial_num_pages;
+   dst->max_pages = fl->max_num_pages;
+   dst->grow_pages = fl->grow_num_pages;
+   dst->allocated_page_count = 0U;
+   dst->allocated_mmu_page_count = 0U;
+}
+
+static bool pvr_lgpu_unpack_tq3d(const uint8_t *stream,
+                                 uint32_t stream_len,
+                                 const struct pvr_device_info *dev_info,
+                                 struct lgpu_pvr_tq3d_job *job)
+{
+   uint32_t off = 8U; /* Skip 8-byte KMD_STREAM_HDR. */
+   uint32_t render_origin = 0U;
+   uint64_t pbe_words[9] = { 0 };
+
+   if (!stream || stream_len < 172U)
+      return false;
+
+   if (!pvr_lgpu_stream_read_u64(stream, stream_len, &off, &job->pds_bgnd0_base) ||
+       !pvr_lgpu_stream_read_u64(stream, stream_len, &off, &job->pds_bgnd1_base) ||
+       !pvr_lgpu_stream_read_u64(stream, stream_len, &off, &job->pds_bgnd3_sizeinfo) ||
+       !pvr_lgpu_stream_read_u64(stream, stream_len, &off, &job->isp_mtile_base))
+      return false;
+
+   /* Mesa encodes isp_mtile_base as an offset from transfer_frag_heap->base_addr. */
+   job->isp_mtile_base += LGPU_HEAP_TRANSFER_FRAG_BASE;
+
+   for (uint32_t i = 0U; i < 9U; i++) {
+      if (!pvr_lgpu_stream_read_u64(stream, stream_len, &off, &pbe_words[i]))
+         return false;
+   }
+   for (uint32_t m = 0U; m < 3U; m++) {
+      job->pbe_word0[m] = pbe_words[m * 3U + 0U];
+      job->pbe_word1[m] = pbe_words[m * 3U + 1U];
+   }
+
+   if (!pvr_lgpu_stream_read_u32(stream, stream_len, &off, &job->isp_bgobjvals) ||
+       !pvr_lgpu_stream_read_u32(stream, stream_len, &off, &job->usc_pixel_output_ctrl) ||
+       !pvr_lgpu_stream_read_u32(stream, stream_len, &off, &job->usc_clear_register[0]) ||
+       !pvr_lgpu_stream_read_u32(stream, stream_len, &off, &job->usc_clear_register[1]) ||
+       !pvr_lgpu_stream_read_u32(stream, stream_len, &off, &job->usc_clear_register[2]) ||
+       !pvr_lgpu_stream_read_u32(stream, stream_len, &off, &job->usc_clear_register[3]) ||
+       !pvr_lgpu_stream_read_u32(stream, stream_len, &off, &job->isp_mtile_size) ||
+       !pvr_lgpu_stream_read_u32(stream, stream_len, &off, &render_origin) ||
+       !pvr_lgpu_stream_read_u32(stream, stream_len, &off, &job->isp_ctl) ||
+       !pvr_lgpu_stream_read_u32(stream, stream_len, &off, &job->isp_aa) ||
+       !pvr_lgpu_stream_read_u32(stream, stream_len, &off, &job->event_pixel_pds_info) ||
+       !pvr_lgpu_stream_read_u32(stream, stream_len, &off, &job->event_pixel_pds_code) ||
+       !pvr_lgpu_stream_read_u32(stream, stream_len, &off, &job->event_pixel_pds_data) ||
+       !pvr_lgpu_stream_read_u32(stream, stream_len, &off, &job->isp_render) ||
+       !pvr_lgpu_stream_read_u32(stream, stream_len, &off, &job->isp_rgn))
+      return false;
+
+   job->isp_render_origin = (uint64_t)render_origin;
+   if (job->event_pixel_pds_code == 0U)
+      job->event_pixel_pds_code = LGPU_PVR_EVENT_PIXEL_PDS_CODE_3D_CONST;
+
+   if (dev_info && PVR_HAS_FEATURE(dev_info, gpu_multicore_support))
+      (void)pvr_lgpu_stream_read_u32(stream, stream_len, &off, &job->frag_screen);
+
+   return true;
+}
+
+static bool pvr_lgpu_unpack_geom(const uint8_t *stream,
+                                 uint32_t stream_len,
+                                 struct lgpu_pvr_3d_job *job)
+{
+   uint32_t off = 8U; /* Skip 8-byte KMD_STREAM_HDR. */
+   uint32_t resume_task0_size = 0U;
+
+   if (!stream || stream_len < 40U)
+      return false;
+
+   if (!pvr_lgpu_stream_read_u64(stream, stream_len, &off, &job->vdm_ctrl_stream_base) ||
+       !pvr_lgpu_stream_read_u64(stream, stream_len, &off, &job->geom_tpu_border_colour_table) ||
+       !pvr_lgpu_stream_read_u32(stream, stream_len, &off, &job->ppp_ctrl) ||
+       !pvr_lgpu_stream_read_u32(stream, stream_len, &off, &job->te_psg) ||
+       !pvr_lgpu_stream_read_u32(stream, stream_len, &off, &resume_task0_size) ||
+       !pvr_lgpu_stream_read_u32(stream, stream_len, &off, &job->geom_view_idx))
+      return false;
+
+   (void)resume_task0_size;
+   return true;
+}
+
+static bool pvr_lgpu_unpack_frag(const uint8_t *stream,
+                                 uint32_t stream_len,
+                                 const struct pvr_device_info *dev_info,
+                                 struct lgpu_pvr_3d_job *job)
+{
+   uint32_t off = 8U; /* Skip 8-byte KMD_STREAM_HDR. */
+   uint64_t oclqry_base = 0ULL;
+   uint64_t tmp64 = 0ULL;
+   uint32_t tmp32 = 0U;
+
+   if (!stream || stream_len < 368U)
+      return false;
+
+   if (!pvr_lgpu_stream_read_u64(stream, stream_len, &off, &job->isp_scissor_base) ||
+       !pvr_lgpu_stream_read_u64(stream, stream_len, &off, &job->isp_dbias_base) ||
+       !pvr_lgpu_stream_read_u64(stream, stream_len, &off, &oclqry_base) ||
+       !pvr_lgpu_stream_read_u64(stream, stream_len, &off, &job->isp_zlsctl) ||
+       !pvr_lgpu_stream_read_u64(stream, stream_len, &off, &job->isp_zload_store_base) ||
+       !pvr_lgpu_stream_read_u64(stream, stream_len, &off, &job->isp_stencil_load_store_base))
+      return false;
+
+   (void)oclqry_base;
+
+   if (dev_info && PVR_HAS_FEATURE(dev_info, requires_fb_cdc_zls_setup)) {
+      if (!pvr_lgpu_stream_read_u64(stream, stream_len, &off, &tmp64))
+         return false;
+   }
+
+   for (uint32_t m = 0U; m < 8U; m++) {
+      if (!pvr_lgpu_stream_read_u64(stream, stream_len, &off, &job->pbe_word0[m]) ||
+          !pvr_lgpu_stream_read_u64(stream, stream_len, &off, &job->pbe_word1[m]) ||
+          !pvr_lgpu_stream_read_u64(stream, stream_len, &off, &tmp64))
+         return false;
+   }
+
+   if (!pvr_lgpu_stream_read_u64(stream, stream_len, &off, &job->frag_tpu_border_colour_table))
+      return false;
+
+   for (uint32_t i = 0U; i < 3U; i++) {
+      if (!pvr_lgpu_stream_read_u64(stream, stream_len, &off, &job->pds_bgnd[i]))
+         return false;
+   }
+
+   /* Skip pds_pr_bgnd[3]. */
+   for (uint32_t i = 0U; i < 3U; i++) {
+      if (!pvr_lgpu_stream_read_u64(stream, stream_len, &off, &tmp64))
+         return false;
+   }
+
+   /* Mesa emits 8 USC clear registers; firmware consumes clear_register[0..3]. */
+   for (uint32_t i = 0U; i < 8U; i++) {
+      uint32_t clear_val = 0U;
+      if (!pvr_lgpu_stream_read_u32(stream, stream_len, &off, &clear_val))
+         return false;
+      if (i < 4U)
+         job->usc_clear_register[i] = clear_val;
+   }
+
+   if (!pvr_lgpu_stream_read_u32(stream, stream_len, &off, &job->usc_pixel_output_ctrl) ||
+       !pvr_lgpu_stream_read_u32(stream, stream_len, &off, &job->isp_bgobjdepth) ||
+       !pvr_lgpu_stream_read_u32(stream, stream_len, &off, &job->isp_bgobjvals) ||
+       !pvr_lgpu_stream_read_u32(stream, stream_len, &off, &job->isp_aa) ||
+       !pvr_lgpu_stream_read_u32(stream, stream_len, &off, &job->isp_ctl) ||
+       !pvr_lgpu_stream_read_u32(stream, stream_len, &off, &job->event_pixel_pds_info))
+      return false;
+
+   if (dev_info && PVR_HAS_FEATURE(dev_info, cluster_grouping)) {
+      if (!pvr_lgpu_stream_read_u32(stream, stream_len, &off, &tmp32))
+         return false;
+   }
+
+   if (!pvr_lgpu_stream_read_u32(stream, stream_len, &off, &job->frag_view_idx) ||
+       !pvr_lgpu_stream_read_u32(stream, stream_len, &off, &job->event_pixel_pds_data))
+      return false;
+
+   return true;
+}
+
 static VkResult
 pvr_lgpu_winsys_free_list_create(struct pvr_winsys *ws,
                                  struct pvr_winsys_vma *free_list_vma,
                                  uint32_t initial_num_pages,
                                  uint32_t max_num_pages,
-                                 UNUSED uint32_t grow_num_pages,
+                                 uint32_t grow_num_pages,
                                  UNUSED uint32_t grow_threshold,
-                                 UNUSED struct pvr_winsys_free_list *parent_free_list,
+                                 struct pvr_winsys_free_list *parent_free_list,
                                  struct pvr_winsys_free_list **const free_list_out)
 {
    struct pvr_lgpu_winsys_free_list *fl;
@@ -659,8 +1100,11 @@ pvr_lgpu_winsys_free_list_create(struct pvr_winsys *ws,
 
    fl->base.ws = ws;
    fl->vma = free_list_vma;
+   fl->parent = parent_free_list ?
+      to_pvr_lgpu_winsys_free_list(parent_free_list) : NULL;
    fl->initial_num_pages = initial_num_pages;
    fl->max_num_pages = max_num_pages;
+   fl->grow_num_pages = grow_num_pages;
 
    *free_list_out = &fl->base;
    return VK_SUCCESS;
@@ -679,10 +1123,13 @@ static VkResult
 pvr_lgpu_winsys_rt_dataset_create(
    struct pvr_winsys *ws,
    const struct pvr_winsys_rt_dataset_create_info *create_info,
-   UNUSED const struct pvr_device_info *dev_info,
+   const struct pvr_device_info *dev_info,
    struct pvr_winsys_rt_dataset **const rt_dataset_out)
 {
+   struct pvr_lgpu_winsys *lgpu_ws = to_pvr_lgpu_winsys(ws);
+   const uint64_t pm_cat_size = 3U * ws->page_size;
    struct pvr_lgpu_winsys_rt_dataset *rt;
+   VkResult result;
 
    rt = vk_zalloc(ws->alloc,
                   sizeof(*rt),
@@ -692,17 +1139,64 @@ pvr_lgpu_winsys_rt_dataset_create(
       return vk_error(NULL, VK_ERROR_OUT_OF_HOST_MEMORY);
 
    rt->base.ws = ws;
+   rt->local_fl = create_info->local_free_list ?
+      to_pvr_lgpu_winsys_free_list(create_info->local_free_list) : NULL;
    rt->width = create_info->width;
    rt->height = create_info->height;
-   rt->samples = create_info->samples;
+   rt->samples = create_info->samples ? create_info->samples : 1U;
    rt->layers = create_info->layers;
+   rt->te_tpc_stride = create_info->tpc_stride;
+   rt->rgn_header_size = (uint32_t)create_info->rgn_header_size;
+   rt->vheap_table_dev_addr = create_info->vheap_table_dev_addr;
+   rt->rtc_dev_addr = create_info->rtc_dev_addr;
    rt->tpc_dev_addr = create_info->tpc_dev_addr;
 
-   for (uint32_t i = 0; i < ROGUE_NUM_RTDATAS; i++)
+   for (uint32_t i = 0; i < ROGUE_NUM_RTDATAS; i++) {
+      rt->pm_mlist_dev_addr[i] = create_info->rt_datas[i].pm_mlist_dev_addr;
       rt->rgn_header_dev_addr[i] = create_info->rt_datas[i].rgn_header_dev_addr;
+   }
+
+   pvr_lgpu_rt_init_regs(rt, dev_info);
+
+   /* Allocate 3 GPU pages for BIFPM VCE, TE, and ALIST catalog bases. */
+   result = pvr_lgpu_winsys_buffer_create(ws,
+                                          pm_cat_size,
+                                          ws->page_size,
+                                          PVR_WINSYS_BO_TYPE_GPU,
+                                          0U,
+                                          &rt->pm_cat_bo);
+   if (result != VK_SUCCESS)
+      goto err_free_rt;
+
+   result = pvr_lgpu_winsys_heap_alloc(&lgpu_ws->general_heap.base,
+                                       pm_cat_size,
+                                       ws->page_size,
+                                       &rt->pm_cat_vma);
+   if (result != VK_SUCCESS)
+      goto err_destroy_bo;
+
+   result = pvr_lgpu_winsys_vma_map(rt->pm_cat_vma,
+                                    rt->pm_cat_bo,
+                                    0U,
+                                    pm_cat_size,
+                                    NULL);
+   if (result != VK_SUCCESS)
+      goto err_free_vma;
+
+   rt->vce_cat_base = rt->pm_cat_vma->dev_addr.addr;
+   rt->te_cat_base = rt->pm_cat_vma->dev_addr.addr + ws->page_size;
+   rt->alist_cat_base = rt->pm_cat_vma->dev_addr.addr + 2U * ws->page_size;
 
    *rt_dataset_out = &rt->base;
    return VK_SUCCESS;
+
+err_free_vma:
+   pvr_lgpu_winsys_heap_free(rt->pm_cat_vma);
+err_destroy_bo:
+   pvr_lgpu_winsys_buffer_destroy(rt->pm_cat_bo);
+err_free_rt:
+   vk_free(ws->alloc, rt);
+   return result;
 }
 
 static void
@@ -710,6 +1204,15 @@ pvr_lgpu_winsys_rt_dataset_destroy(struct pvr_winsys_rt_dataset *rt_dataset)
 {
    struct pvr_lgpu_winsys_rt_dataset *rt =
       to_pvr_lgpu_winsys_rt_dataset(rt_dataset);
+
+   if (rt->pm_cat_vma) {
+      if (rt->pm_cat_vma->bo)
+         pvr_lgpu_winsys_vma_unmap(rt->pm_cat_vma);
+      pvr_lgpu_winsys_heap_free(rt->pm_cat_vma);
+   }
+
+   if (rt->pm_cat_bo)
+      pvr_lgpu_winsys_buffer_destroy(rt->pm_cat_bo);
 
    vk_free(rt_dataset->ws->alloc, rt);
 }
@@ -733,6 +1236,18 @@ pvr_lgpu_winsys_render_ctx_create(
    ctx->base.ws = ws;
    ctx->priority = pvr_lgpu_priority_from_winsys(create_info->priority);
    ctx->vdm_callstack_addr = create_info->vdm_callstack_addr;
+   ctx->vdm_store_task[0] =
+      create_info->static_state.rogue.geom_state[0].vdm_ctx_store_task0;
+   ctx->vdm_store_task[1] =
+      create_info->static_state.rogue.geom_state[0].vdm_ctx_store_task1;
+   ctx->vdm_store_task[2] =
+      create_info->static_state.rogue.geom_state[0].vdm_ctx_store_task2;
+   ctx->vdm_resume_task[0] =
+      create_info->static_state.rogue.geom_state[0].vdm_ctx_resume_task0;
+   ctx->vdm_resume_task[1] =
+      create_info->static_state.rogue.geom_state[0].vdm_ctx_resume_task1;
+   ctx->vdm_resume_task[2] =
+      create_info->static_state.rogue.geom_state[0].vdm_ctx_resume_task2;
 
    *ctx_out = &ctx->base;
    return VK_SUCCESS;
@@ -748,7 +1263,7 @@ static VkResult
 pvr_lgpu_winsys_render_submit(
    const struct pvr_winsys_render_ctx *ctx,
    const struct pvr_winsys_render_submit_info *submit_info,
-   UNUSED const struct pvr_device_info *dev_info,
+   const struct pvr_device_info *dev_info,
    struct vk_sync *signal_sync_geom,
    struct vk_sync *signal_sync_frag)
 {
@@ -757,25 +1272,85 @@ pvr_lgpu_winsys_render_submit(
       to_pvr_lgpu_winsys_render_ctx(ctx);
    const struct pvr_lgpu_winsys_rt_dataset *rt =
       to_pvr_lgpu_winsys_rt_dataset(submit_info->rt_dataset);
+   struct lgpu_pvr_3d_job job3d = { 0 };
+   struct lgpu_pvr_pm_state pm = { 0 };
    struct drm_lgpu_submit req = { 0 };
    struct vk_sync *in_sync = NULL;
    struct vk_sync *out_sync = NULL;
+   const uint32_t rt_idx =
+      (submit_info->rt_data_idx < ROGUE_NUM_RTDATAS) ? submit_info->rt_data_idx : 0U;
+   uint64_t job_iova = 0ULL;
    VkResult result;
+
+   /* Populate geometry fields from render context, RT dataset, and fw_stream. */
+   job3d.vdm_call_stack_pointer = lgpu_ctx->vdm_callstack_addr.addr;
+   for (uint32_t i = 0U; i < 3U; i++) {
+      job3d.vdm_store_task[i] = lgpu_ctx->vdm_store_task[i];
+      job3d.vdm_resume_task[i] = lgpu_ctx->vdm_resume_task[i];
+   }
+
+   if (rt) {
+      job3d.screen_pixel_max = rt->screen_pixel_max;
+      job3d.multi_sample_ctl = rt->multi_sample_ctl;
+      job3d.te_aa = rt->te_aa;
+      job3d.te_mtile1 = rt->te_mtile1;
+      job3d.te_mtile2 = rt->te_mtile2;
+      job3d.te_screen = rt->te_screen;
+      job3d.te_mtile_stride = rt->te_mtile_stride;
+      job3d.te_tpc_stride = rt->te_tpc_stride;
+      job3d.rgn_header_dev_addr = rt->rgn_header_dev_addr[rt_idx].addr;
+      job3d.tail_ptrs_dev_addr = rt->tpc_dev_addr.addr;
+      job3d.rtc_dev_addr = rt->rtc_dev_addr.addr;
+      job3d.isp_mtile_size = rt->isp_mtile_size;
+      job3d.rgn_header_size = rt->rgn_header_size;
+
+      pvr_lgpu_fill_pm_freelist(&pm.local_fl, rt->local_fl);
+      if (rt->local_fl && rt->local_fl->parent)
+         pvr_lgpu_fill_pm_freelist(&pm.global_fl, rt->local_fl->parent);
+      pm.vheap_table_dev_addr = rt->vheap_table_dev_addr.addr;
+      pm.mlist_dev_addr = rt->pm_mlist_dev_addr[rt_idx].addr;
+      pm.vce_cat_base = rt->vce_cat_base;
+      pm.te_cat_base = rt->te_cat_base;
+      pm.alist_cat_base = rt->alist_cat_base;
+   }
+
+   if (submit_info->geometry.fw_stream_len > 0U) {
+      if (!pvr_lgpu_unpack_geom(submit_info->geometry.fw_stream,
+                                submit_info->geometry.fw_stream_len,
+                                &job3d)) {
+         return vk_error(NULL, VK_ERROR_UNKNOWN);
+      }
+
+      if (submit_info->geometry.flags.is_first_geometry)
+         job3d.geom_flags |= LGPU_PVR_GEOM_FLAG_FIRSTKICK;
+      if (submit_info->geometry.flags.is_last_geometry)
+         job3d.geom_flags |= LGPU_PVR_GEOM_FLAG_LASTKICK;
+   }
+
+   if (submit_info->has_fragment_job) {
+      if (!pvr_lgpu_unpack_frag(submit_info->fragment.fw_stream,
+                                submit_info->fragment.fw_stream_len,
+                                dev_info,
+                                &job3d)) {
+         return vk_error(NULL, VK_ERROR_UNKNOWN);
+      }
+
+      if (submit_info->fragment.flags.disable_pixel_merging)
+         job3d.frag_flags |= LGPU_PVR_FRAG_FLAG_DISABLE_PIXELMERGE;
+   }
+
+   job_iova = pvr_lgpu_stage_upload(lgpu_ws, &job3d, (uint32_t)sizeof(job3d));
+   if (!job_iova)
+      return vk_error(NULL, VK_ERROR_OUT_OF_DEVICE_MEMORY);
 
    req.engine = LGPU_ENGINE_3D;
    req.priority = lgpu_ctx->priority;
    req.flags = lgpu_ctx->priority & LGPU_CMD_PRIO_MASK;
-   req.arg0 = pvr_lgpu_stage_upload(lgpu_ws,
-                                    submit_info->geometry.fw_stream,
-                                    submit_info->geometry.fw_stream_len);
-   if (submit_info->has_fragment_job) {
-      req.arg1 = pvr_lgpu_stage_upload(lgpu_ws,
-                                       submit_info->fragment.fw_stream,
-                                       submit_info->fragment.fw_stream_len);
-   }
-
-   if (rt && submit_info->rt_data_idx < ROGUE_NUM_RTDATAS)
-      req.arg2 = rt->rgn_header_dev_addr[submit_info->rt_data_idx].addr;
+   req.arg0 = (submit_info->geometry.fw_stream_len > 0U) ? job_iova : 0ULL;
+   req.arg1 = submit_info->has_fragment_job ? job_iova : 0ULL;
+   req.arg2 = pvr_lgpu_stage_upload(lgpu_ws, &pm, (uint32_t)sizeof(pm));
+   if (!req.arg2)
+      return vk_error(NULL, VK_ERROR_OUT_OF_DEVICE_MEMORY);
 
    in_sync = submit_info->geometry.wait ? submit_info->geometry.wait :
                                           submit_info->fragment.wait;
@@ -862,10 +1437,27 @@ pvr_lgpu_winsys_compute_submit(
    req.engine = LGPU_ENGINE_COMPUTE;
    req.priority = lgpu_ctx->priority;
    req.flags = lgpu_ctx->priority & LGPU_CMD_PRIO_MASK;
-   req.arg0 = pvr_lgpu_stage_upload(lgpu_ws,
-                                    submit_info->fw_stream,
-                                    submit_info->fw_stream_len);
-   req.arg1 = submit_info->fw_stream_len;
+   /*
+    * Mesa packs fw_stream as:
+    *   [0..7]   KMD_STREAM_HDR (u64)
+    *   [8..15]  CR_TPU_BORDER_COLOUR_TABLE_CDM (u64)
+    *   [16..23] CR_CDM_CTRL_STREAM_BASE (u64)
+    * Pass ctrl_stream_base directly in arg0 and border table in arg1.
+    */
+   if (submit_info->fw_stream_len >= 24U) {
+      uint64_t border_tbl = 0;
+      uint64_t ctrl_base = 0;
+
+      memcpy(&border_tbl, (const uint8_t *)submit_info->fw_stream + 8U, sizeof(border_tbl));
+      memcpy(&ctrl_base, (const uint8_t *)submit_info->fw_stream + 16U, sizeof(ctrl_base));
+      req.arg0 = ctrl_base;
+      req.arg1 = border_tbl;
+   } else {
+      req.arg0 = pvr_lgpu_stage_upload(lgpu_ws,
+                                       submit_info->fw_stream,
+                                       submit_info->fw_stream_len);
+      req.arg1 = submit_info->fw_stream_len;
+   }
 
    if (submit_info->wait) {
       assert(!(submit_info->wait->flags & VK_SYNC_IS_TIMELINE));
@@ -923,7 +1515,7 @@ static VkResult
 pvr_lgpu_winsys_transfer_submit(
    const struct pvr_winsys_transfer_ctx *ctx,
    const struct pvr_winsys_transfer_submit_info *submit_info,
-   UNUSED const struct pvr_device_info *dev_info,
+   const struct pvr_device_info *dev_info,
    struct vk_sync *signal_sync)
 {
    struct pvr_lgpu_winsys *lgpu_ws = to_pvr_lgpu_winsys(ctx->ws);
@@ -941,10 +1533,19 @@ pvr_lgpu_winsys_transfer_submit(
 
       if (i < submit_info->cmd_count) {
          const struct pvr_winsys_transfer_cmd *cmd = &submit_info->cmds[i];
-         req.arg0 = pvr_lgpu_stage_upload(lgpu_ws,
-                                          cmd->fw_stream,
-                                          cmd->fw_stream_len);
-         req.arg1 = cmd->fw_stream_len;
+         struct lgpu_pvr_tq3d_job tq = { 0 };
+
+         if (!pvr_lgpu_unpack_tq3d(cmd->fw_stream,
+                                   cmd->fw_stream_len,
+                                   dev_info,
+                                   &tq)) {
+            return vk_error(NULL, VK_ERROR_UNKNOWN);
+         }
+
+         req.arg0 = pvr_lgpu_stage_upload(lgpu_ws, &tq, (uint32_t)sizeof(tq));
+         if (!req.arg0)
+            return vk_error(NULL, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+         req.arg1 = (uint64_t)sizeof(tq);
       }
 
       if (i == 0 && submit_info->wait) {
@@ -1136,16 +1737,14 @@ pvr_lgpu_winsys_device_info_init(struct pvr_winsys *ws,
    if (lim->max_texture_dim_2d >= 8192U)
       dev_info->features.has_screen_size8K = true;
 
-   if (lim->max_render_targets >= 8U)
-      dev_info->features.has_eight_output_registers = true;
-
    if (caps_feat & (LGPU_FEAT_YUV_NV12 | LGPU_FEAT_YUV_YUYV | LGPU_FEAT_YUV_P010))
       dev_info->features.has_pbe_yuv = true;
 
    if (caps_feat & LGPU_FEAT_FP16)
       dev_info->features.has_pbe_filterable_f16 = true;
 
-   dev_info->features.has_gpu_multicore_support = info->num_cores > 1U;
+   if (info->num_cores > 1U)
+      dev_info->features.has_gpu_multicore_support = true;
 
    /* Populate Mesa runtime info from LibreGPU firmware version and limits. */
    fw_major = (info->fw_version >> 16) & 0xFFU;
@@ -1232,15 +1831,15 @@ static VkResult pvr_lgpu_setup_heaps(struct pvr_lgpu_winsys *lgpu_ws)
    const uint64_t carveout =
       ALIGN_POT(LGPU_HEAP_CARVEOUT_SIZE, lgpu_ws->base.page_size);
    const struct pvr_winsys_static_data_offsets general_offsets = {
-      .yuv_csc = 0U,
+      .fence = 0U,
+      .yuv_csc = 128U,
    };
    const struct pvr_winsys_static_data_offsets pds_offsets = {
-      .eot = 0x000U,
-      .vdm_sync = 0x100U,
-      .fence = 0x200U,
+      .vdm_sync = 0U,
+      .eot = 128U,
    };
    const struct pvr_winsys_static_data_offsets usc_offsets = {
-      .vdm_sync = 0x000U,
+      .vdm_sync = 0U,
    };
    VkResult result;
 

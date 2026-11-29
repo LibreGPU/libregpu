@@ -69,6 +69,7 @@ struct drm_lgpu_vm_map {
 	__u32 flags;
 	__u64 iova;
 	__u64 size;
+	__u64 bo_offset;
 };
 
 struct drm_lgpu_vm_unmap {

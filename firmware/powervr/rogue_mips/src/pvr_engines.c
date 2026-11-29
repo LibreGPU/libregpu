@@ -138,7 +138,10 @@ static void eng_flush_caches(uint32_t slc_mask)
 	pvr_cr_write32(PVR_CR_PDS_CACHE_INVAL, 1U);
 	pvr_cr_write32(PVR_CR_TPU_CACHE_INVAL, 1U);
 	pvr_mem_barrier();
-	eng_pulse32(PVR_CR_SLC_CTRL_FLUSH_INVAL, slc_mask);
+	/* Flush MCU (L1) + SLC (L2) to DRAM so CPU reads see GPU writes. */
+	pvr_cr_write32(0x0050U, 1U); /* CR_MCU_CACHE_FLUSH_INVAL */
+	pvr_cr_write32(PVR_CR_SLC_CTRL_FLUSH_INVAL, slc_mask | 1U);
+	(void)eng_poll32_zero(0x3820U, 1U); /* CR_SLC_STATUS0_FLUSH_INVAL_PENDING */
 	pvr_mem_barrier();
 }
 
@@ -263,7 +266,8 @@ int pvr_engine_kick_cdm(const struct pvr_cdm_job *job)
 		return -(int)LGPU_ERR_INVAL;
 
 	pvr_cr_write64(PVR_CR_CDM_CTRL_STREAM_BASE, job->ctrl_stream_base);
-	pvr_cr_write32(PVR_CR_CDM_MAX_INSTANCES, job->max_instances);
+	if (job->max_instances != 0U)
+		pvr_cr_write32(PVR_CR_CDM_MAX_INSTANCES, job->max_instances);
 	pvr_cr_write64(PVR_CR_TPU_BORDER_COLOUR_TABLE_CDM, job->tpu_border_colour_table);
 	pvr_cr_write64(PVR_CR_CDM_CONTEXT_STATE_BASE, job->context_state_base);
 	pvr_cr_write32(PVR_CR_TPU_TAG_CDM_CTRL, job->tpu_tag_cdm_ctrl);

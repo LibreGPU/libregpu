@@ -5,6 +5,10 @@
 
 #include "pvr_backend.h"
 #include "pvr_regs.h"
+#ifndef LGPU_HOST_TEST
+#include "pvr_hw_init.h"
+#include "pvr_engines.h"
+#endif
 
 #ifndef LGPU_PVR_BVNC_B
 #define LGPU_PVR_BVNC_B 36ULL
@@ -28,6 +32,13 @@
 #define PVR_CAT_BASE_SLOTS  8U
 #define PVR_POLL_MAX_ITERS  100000U
 
+/* BIF catalog base index register (routes GEOM/FRAG/CDM/2D DMs to CAT_BASE[0..7]). */
+#define PVR_CR_BIF_CAT_BASE_INDEX       0x1240U
+#define PVR_BIF_CAT_BASE_INDEX_GEOM_SH  0U
+#define PVR_BIF_CAT_BASE_INDEX_FRAG_SH  8U
+#define PVR_BIF_CAT_BASE_INDEX_CDM_SH   16U
+#define PVR_BIF_CAT_BASE_INDEX_2D_SH    24U
+
 struct pvr_vm_slot {
 	uint64_t pgd_pa;
 	uint16_t vm_id;
@@ -35,7 +46,71 @@ struct pvr_vm_slot {
 };
 
 static struct pvr_vm_slot pvr_slots[PVR_CAT_BASE_SLOTS];
+static uint64_t pvr_pm_vce_cat_pa;
+static uint64_t pvr_pm_te_cat_pa;
+static uint64_t pvr_pm_alist_cat_pa;
 
+#ifndef LGPU_HOST_TEST
+#define PVR_PM_LFL_VA                   0xF000000000ULL
+#define PVR_PM_GFL_VA                   0xF000001000ULL
+#define PVR_PM_FL_PAGES                 512U
+
+#define PVR_CR_MIPS_ADDR_REMAP4_CFG1    0x0848U
+#define PVR_CR_MIPS_ADDR_REMAP4_CFG2    0x0850U
+#define PVR_REMAP4_PHYS_BASE            0x1FC20000ULL
+#define PVR_REMAP4_VA_BASE              0xBFC20000U
+#define PVR_REMAP4_PAGE_MASK            0x000000FFFFFFF000ULL
+#define PVR_REMAP4_POW2_4K              12ULL
+
+static struct pvr_cdm_job  pvr_cdm_job_buf;
+static struct pvr_tq3d_job pvr_tq3d_job_buf;
+static struct pvr_3d_job   pvr_3d_job_buf;
+static struct pvr_pm_state pvr_pm_state_buf;
+
+static void pvr_zero_u32(void *dst, uint32_t bytes)
+{
+	uint32_t *p = (uint32_t *)dst;
+	uint32_t words = bytes >> 2;
+	uint32_t i;
+
+	for (i = 0U; i < words; i++)
+		p[i] = 0U;
+}
+
+static void pvr_remap4_read(uint64_t pa, void *dst, uint32_t n_bytes)
+{
+	uint32_t *out = (uint32_t *)dst;
+	uint32_t rem_words = n_bytes >> 2;
+	uint64_t cur_pa = pa;
+
+	while (rem_words > 0U) {
+		uint32_t page_off = (uint32_t)(cur_pa & 0xFFFU);
+		uint32_t avail_words = (0x1000U - page_off) >> 2;
+		uint32_t chunk = (rem_words < avail_words) ? rem_words : avail_words;
+		const volatile uint32_t *src =
+			(const volatile uint32_t *)(PVR_REMAP4_VA_BASE + page_off);
+		uint32_t i;
+
+		pvr_cr_write64(PVR_CR_MIPS_ADDR_REMAP4_CFG2,
+			       (cur_pa & PVR_REMAP4_PAGE_MASK) | PVR_REMAP4_POW2_4K);
+		pvr_cr_write64(PVR_CR_MIPS_ADDR_REMAP4_CFG1,
+			       PVR_REMAP4_PHYS_BASE | 1ULL);
+		(void)pvr_cr_read32(PVR_CR_MIPS_ADDR_REMAP4_CFG1);
+		pvr_mem_barrier();
+
+		for (i = 0U; i < chunk; i++)
+			out[i] = src[i];
+
+		out += chunk;
+		cur_pa += (uint64_t)chunk << 2;
+		rem_words -= chunk;
+	}
+
+	pvr_cr_write64(PVR_CR_MIPS_ADDR_REMAP4_CFG1, 0ULL);
+	(void)pvr_cr_read32(PVR_CR_MIPS_ADDR_REMAP4_CFG1);
+	pvr_mem_barrier();
+}
+#else
 static int pvr_poll_set(uint32_t reg, uint32_t mask)
 {
 	uint32_t i;
@@ -45,6 +120,18 @@ static int pvr_poll_set(uint32_t reg, uint32_t mask)
 			return 0;
 	}
 	return -(int)LGPU_ERR_TIMEOUT;
+}
+#endif
+
+static void pvr_bif_select_slot(int slot)
+{
+	uint32_t s = (uint32_t)slot & 0x7U;
+	uint32_t idx = (s << PVR_BIF_CAT_BASE_INDEX_GEOM_SH) |
+		       (s << PVR_BIF_CAT_BASE_INDEX_FRAG_SH) |
+		       (s << PVR_BIF_CAT_BASE_INDEX_CDM_SH) |
+		       (s << PVR_BIF_CAT_BASE_INDEX_2D_SH);
+
+	pvr_cr_write32(PVR_CR_BIF_CAT_BASE_INDEX, idx);
 }
 
 static int pvr_poll_zero(uint32_t reg, uint32_t mask)
@@ -95,6 +182,11 @@ static void pvr_slc_flush_inval(uint32_t engine)
 	};
 	uint32_t mask = (engine < 5U) ? (uint32_t)dm_mask[engine] : PVR_SLC_FLUSH_ALL;
 
+#ifndef LGPU_HOST_TEST
+	if (engine != LGPU_ENGINE_NONE && engine != LGPU_ENGINE_MMU)
+		return;
+#endif
+
 	pvr_mem_barrier();
 	pvr_cr_write32(PVR_CR_SLC_CTRL_FLUSH_INVAL, mask);
 	(void)pvr_poll_zero(PVR_CR_SLC_CTRL_FLUSH_INVAL, mask);
@@ -110,9 +202,20 @@ static int pvr_hw_init(volatile struct lgpu_control_block *cb)
 		pvr_slots[i].vm_id  = 0U;
 		pvr_slots[i].pgd_pa = 0ULL;
 	}
+	pvr_pm_vce_cat_pa   = 0ULL;
+	pvr_pm_te_cat_pa    = 0ULL;
+	pvr_pm_alist_cat_pa = 0ULL;
 
 	/* Enable host IRQ delivery, USC dust cluster(s), and flush MMU + SLC. */
 	pvr_cr_write32(PVR_CR_MIPS_WRAPPER_IRQ_EN, 1U);
+#ifndef LGPU_HOST_TEST
+	pvr_gpu_hw_init();
+	/* Program PDS and USC execution base addresses matching LibreGPU VA heaps (>512 GiB). */
+	pvr_cr_write64(0x0610U, 0x000000DA00000000ULL); /* CR_PDS_EXEC_BASE */
+	pvr_cr_write64(0x4008U, 0x000000E000000000ULL); /* CR_USC_CODE_BASE_VERTEX */
+	pvr_cr_write64(0x4010U, 0x000000E000000000ULL); /* CR_USC_CODE_BASE_PIXEL */
+	pvr_cr_write64(0x4028U, 0x000000E000000000ULL); /* CR_USC_CODE_BASE_COMPUTE */
+#endif
 	pvr_cr_write32(PVR_CR_DUST_ENABLE, (1U << LGPU_PVR_NUM_CLUSTERS) - 1U);
 	pvr_tlb_inval_all();
 	pvr_slc_flush_inval(LGPU_ENGINE_NONE);
@@ -167,8 +270,8 @@ static int pvr_hw_init(volatile struct lgpu_control_block *cb)
 	cb->limits.max_texture_dim_2d       = 8192U;
 	cb->limits.max_compute_wg_size      = 512U;
 	cb->limits.max_compute_shared_bytes = 16384U;
-	cb->limits.tile_size_x              = 32U;
-	cb->limits.tile_size_y              = 32U;
+	cb->limits.tile_size_x              = 16U;
+	cb->limits.tile_size_y              = 16U;
 	cb->limits.slc_size_kb              = LGPU_PVR_SLC_KB;
 	cb->limits.max_vms                  = PVR_CAT_BASE_SLOTS;
 	cb->limits.max_fences               = LGPU_MAX_FENCES;
@@ -186,8 +289,10 @@ static int pvr_vm_bind(uint16_t vm_id, uint64_t pgd_pa)
 
 	if (slot >= 0) {
 		/* Fast-path: identical (vm_id, pgd_pa) is already active. */
-		if (pvr_slots[slot].pgd_pa == pgd_pa)
+		if (pvr_slots[slot].pgd_pa == pgd_pa) {
+			pvr_bif_select_slot(slot);
 			return 0;
+		}
 	} else {
 		for (i = 0U; i < PVR_CAT_BASE_SLOTS; i++) {
 			if (!pvr_slots[i].valid) {
@@ -204,8 +309,22 @@ static int pvr_vm_bind(uint16_t vm_id, uint64_t pgd_pa)
 	pvr_slots[slot].pgd_pa = pgd_pa;
 
 	pvr_cr_write64(PVR_CR_BIF_CAT_BASE0 + ((uint32_t)slot << 3), pgd_pa);
+	pvr_bif_select_slot(slot);
 	pvr_tlb_inval_all();
 	return 0;
+}
+
+static int pvr_vm_bind_ext(uint16_t vm_id, uint64_t pgd_pa,
+			   uint64_t arg1, uint64_t arg2, uint64_t arg3)
+{
+	int rc = pvr_vm_bind(vm_id, pgd_pa);
+
+	if (rc == 0 && arg1 != 0ULL) {
+		pvr_pm_vce_cat_pa   = arg1;
+		pvr_pm_te_cat_pa    = arg2;
+		pvr_pm_alist_cat_pa = arg3;
+	}
+	return rc;
 }
 
 static int pvr_vm_unbind(uint16_t vm_id)
@@ -235,6 +354,7 @@ static int pvr_tlb_flush(uint16_t vm_id, uint64_t iova, uint64_t size)
 	return 0;
 }
 
+#ifdef LGPU_HOST_TEST
 static int pvr_kick_and_wait(uint32_t start_reg, uint32_t evt_bit, uint32_t clear_bits)
 {
 	int rc;
@@ -245,44 +365,116 @@ static int pvr_kick_and_wait(uint32_t start_reg, uint32_t evt_bit, uint32_t clea
 		pvr_cr_write32(PVR_CR_EVENT_CLEAR, clear_bits);
 	return rc;
 }
+#endif
 
 static int pvr_submit_compute(uint16_t vm_id, uint64_t desc_iova, uint64_t size)
 {
+	int slot = pvr_find_slot(vm_id);
+
 	(void)size;
-	if (desc_iova == 0ULL || pvr_find_slot(vm_id) < 0)
+	if (desc_iova == 0ULL || slot < 0)
 		return -(int)LGPU_ERR_INVAL;
 
+	pvr_bif_select_slot(slot);
+#ifndef LGPU_HOST_TEST
+	pvr_zero_u32(&pvr_cdm_job_buf, (uint32_t)sizeof(pvr_cdm_job_buf));
+	pvr_cdm_job_buf.ctrl_stream_base = desc_iova;
+	pvr_cdm_job_buf.tpu_border_colour_table = size;
+	pvr_cdm_job_buf.tpu_tag_cdm_ctrl = 0x0000000AU;
+	return pvr_engine_kick_cdm(&pvr_cdm_job_buf);
+#else
 	return pvr_kick_and_wait(PVR_CR_CDM_START, PVR_EVT_CDM_FINISHED,
 				 PVR_EVT_CDM_FINISHED);
+#endif
 }
 
-static int pvr_submit_2d(uint16_t vm_id, uint64_t desc_iova, uint64_t size)
+static int pvr_submit_2d(uint16_t vm_id, uint64_t desc_pa, uint64_t size)
 {
+	int slot = pvr_find_slot(vm_id);
+
 	(void)size;
-	if (desc_iova == 0ULL || pvr_find_slot(vm_id) < 0)
+	if (desc_pa == 0ULL || slot < 0)
 		return -(int)LGPU_ERR_INVAL;
 
+	pvr_bif_select_slot(slot);
+#ifndef LGPU_HOST_TEST
+	pvr_remap4_read(desc_pa, &pvr_tq3d_job_buf,
+			(uint32_t)sizeof(pvr_tq3d_job_buf));
+	return pvr_engine_kick_tq3d(&pvr_tq3d_job_buf);
+#else
 	pvr_cr_write32(PVR_CR_PM_3D_CTRL3, 0U);
 	return pvr_kick_and_wait(PVR_CR_ISP_START_RENDER, PVR_EVT_PIXELBE_END,
 				 PVR_EVT_PIXELBE_END);
+#endif
 }
 
-static int pvr_submit_3d(uint16_t vm_id, uint64_t geom_iova, uint64_t frag_iova, uint64_t rt_iova)
+static int pvr_submit_3d(uint16_t vm_id, uint64_t geom_pa, uint64_t frag_pa, uint64_t pm_pa)
 {
+	int slot = pvr_find_slot(vm_id);
 	int rc;
 
-	if (pvr_find_slot(vm_id) < 0 || (geom_iova == 0ULL && frag_iova == 0ULL))
+	if (slot < 0 || (geom_pa == 0ULL && frag_pa == 0ULL))
 		return -(int)LGPU_ERR_INVAL;
-	(void)rt_iova;
 
-	if (geom_iova != 0ULL) {
+	pvr_bif_select_slot(slot);
+#ifndef LGPU_HOST_TEST
+	if (pm_pa != 0ULL)
+		pvr_remap4_read(pm_pa, &pvr_pm_state_buf,
+				(uint32_t)sizeof(pvr_pm_state_buf));
+	else
+		pvr_zero_u32(&pvr_pm_state_buf, (uint32_t)sizeof(pvr_pm_state_buf));
+
+	if (pvr_pm_vce_cat_pa != 0ULL) {
+		pvr_pm_state_buf.vce_cat_base   = 0ULL;
+		pvr_pm_state_buf.te_cat_base    = 0ULL;
+		pvr_pm_state_buf.alist_cat_base = 0ULL;
+
+		pvr_pm_state_buf.local_fl.base_dev_addr            = PVR_PM_LFL_VA;
+		pvr_pm_state_buf.local_fl.current_dev_addr         = PVR_PM_LFL_VA;
+		pvr_pm_state_buf.local_fl.current_pages            = PVR_PM_FL_PAGES;
+		pvr_pm_state_buf.local_fl.max_pages                = PVR_PM_FL_PAGES;
+		pvr_pm_state_buf.local_fl.current_stack_top        = PVR_PM_FL_PAGES - 1U;
+		pvr_pm_state_buf.local_fl.allocated_page_count     = 0U;
+		pvr_pm_state_buf.local_fl.allocated_mmu_page_count = 0U;
+
+		pvr_pm_state_buf.global_fl.base_dev_addr            = PVR_PM_GFL_VA;
+		pvr_pm_state_buf.global_fl.current_dev_addr         = PVR_PM_GFL_VA;
+		pvr_pm_state_buf.global_fl.current_pages            = PVR_PM_FL_PAGES;
+		pvr_pm_state_buf.global_fl.max_pages                = PVR_PM_FL_PAGES;
+		pvr_pm_state_buf.global_fl.current_stack_top        = PVR_PM_FL_PAGES - 1U;
+		pvr_pm_state_buf.global_fl.allocated_page_count     = 0U;
+		pvr_pm_state_buf.global_fl.allocated_mmu_page_count = 0U;
+	}
+
+	if (geom_pa != 0ULL) {
+		pvr_remap4_read(geom_pa, &pvr_3d_job_buf,
+				(uint32_t)sizeof(pvr_3d_job_buf));
+		rc = pvr_engine_kick_geom(&pvr_3d_job_buf, &pvr_pm_state_buf);
+		if (rc != 0)
+			return rc;
+	}
+
+	if (frag_pa != 0ULL) {
+		if (frag_pa != geom_pa)
+			pvr_remap4_read(frag_pa, &pvr_3d_job_buf,
+					(uint32_t)sizeof(pvr_3d_job_buf));
+		rc = pvr_engine_kick_frag(&pvr_3d_job_buf, &pvr_pm_state_buf);
+		if (rc != 0)
+			return rc;
+	}
+
+	return 0;
+#else
+	(void)pm_pa;
+
+	if (geom_pa != 0ULL) {
 		rc = pvr_kick_and_wait(PVR_CR_VDM_START, PVR_EVT_TA_FINISHED,
 				       PVR_EVT_TA_FINISHED);
 		if (rc != 0)
 			return rc;
 	}
 
-	if (frag_iova != 0ULL) {
+	if (frag_pa != 0ULL) {
 		pvr_cr_write32(PVR_CR_PM_3D_CTRL3, 1U);
 		rc = pvr_kick_and_wait(PVR_CR_ISP_START_RENDER, PVR_EVT_PIXELBE_END,
 				       PVR_EVT_PIXELBE_END | PVR_EVT_PM_3D_MEM_FREE);
@@ -291,6 +483,7 @@ static int pvr_submit_3d(uint16_t vm_id, uint64_t geom_iova, uint64_t frag_iova,
 	}
 
 	return 0;
+#endif
 }
 
 static int pvr_power_ctrl(uint16_t pwr_op)
@@ -301,6 +494,9 @@ static int pvr_power_ctrl(uint16_t pwr_op)
 		return 0;
 	case LGPU_PWR_RESUME:
 	case LGPU_PWR_RESET:
+#ifndef LGPU_HOST_TEST
+		pvr_gpu_hw_init();
+#endif
 		pvr_cr_write32(PVR_CR_DUST_ENABLE, (1U << LGPU_PVR_NUM_CLUSTERS) - 1U);
 		pvr_tlb_inval_all();
 		pvr_slc_flush_inval(LGPU_ENGINE_NONE);
@@ -327,4 +523,5 @@ const struct lgpu_hw_ops lgpu_pvr_hw_ops = {
 	.cache_flush     = pvr_slc_flush_inval,
 	.mem_barrier     = pvr_mem_barrier,
 	.signal_host_irq = pvr_signal_host_irq,
+	.vm_bind_ext     = pvr_vm_bind_ext,
 };

@@ -158,4 +158,10 @@ const struct lgpu_transport_ops lgpu_pvr_mips_transport = {
 	.stop_mcu      = pvr_mips_stop_mcu,
 	.ring_doorbell = NULL,
 	.ack_irq       = pvr_mips_ack_irq,
+	.vm_init       = lgpu_pvr_mmu_init,
+	.vm_fini       = lgpu_pvr_mmu_fini,
+	.vm_map        = lgpu_pvr_mmu_map,
+	.vm_unmap       = lgpu_pvr_mmu_unmap,
+	.vm_translate   = lgpu_pvr_mmu_translate,
+	.vm_get_pm_cats = lgpu_pvr_mmu_get_pm_cats,
 };

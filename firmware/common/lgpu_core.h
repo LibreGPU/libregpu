@@ -22,6 +22,8 @@ struct lgpu_hw_ops {
 	void (*cache_flush)(uint32_t engine);
 	void (*mem_barrier)(void);
 	void (*signal_host_irq)(void);
+	int  (*vm_bind_ext)(uint16_t vm_id, uint64_t pgd_pa,
+			    uint64_t arg1, uint64_t arg2, uint64_t arg3);
 };
 
 struct lgpu_fw_ctx {

@@ -29,7 +29,7 @@ COMMON_FLAGS := \
 	-fno-pic \
 	-mno-abicalls \
 	-G 0 \
-	-Os \
+	-O2 \
 	-Wall \
 	-Wextra \
 	-Werror \

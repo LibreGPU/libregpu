@@ -113,7 +113,8 @@ static void lgpu_signal_fence(struct lgpu_fw_ctx *ctx, uint16_t vm_id, uint32_t 
 	if (ctx->ops->mem_barrier)
 		ctx->ops->mem_barrier();
 
-	if (status == LGPU_OK && fence_id < LGPU_MAX_FENCES)
+	if (status == LGPU_OK && fence_id < LGPU_MAX_FENCES &&
+	    fence_val > ctx->fences[fence_id])
 		ctx->fences[fence_id] = fence_val;
 
 	if (status == LGPU_OK)
@@ -229,6 +230,10 @@ static void lgpu_exec_cmd(struct lgpu_fw_ctx *ctx, const struct lgpu_cmd *cmd)
 	case LGPU_OP_VM_BIND:
 		if (cmd->vm_id >= LGPU_MAX_VMS)
 			st = LGPU_ERR_INVAL;
+		else if (ops->vm_bind_ext)
+			st = lgpu_map_rc(ops->vm_bind_ext(cmd->vm_id, cmd->arg0,
+							  cmd->arg1, cmd->arg2,
+							  cmd->arg3));
 		else if (!ops->vm_bind)
 			st = LGPU_ERR_UNSUP;
 		else
