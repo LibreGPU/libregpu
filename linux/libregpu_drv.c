@@ -627,8 +627,14 @@ void lgpu_core_remove(struct platform_device *pdev)
 	}
 	spin_unlock_irqrestore(&ldev->ring_lock, flags);
 
-	if (ldev->shm_cpu)
+	if (ldev->shm_cpu) {
+		ldev->cb       = NULL;
+		ldev->cmd_ring = NULL;
+		ldev->evt_ring = NULL;
+		ldev->fences   = NULL;
 		dma_free_coherent(ldev->dev, LGPU_SHM_TOTAL_SIZE, ldev->shm_cpu, ldev->shm_dma);
+		ldev->shm_cpu  = NULL;
+	}
 	pm_runtime_dont_use_autosuspend(ldev->dev);
 	pm_runtime_put_sync(ldev->dev);
 	pm_runtime_disable(ldev->dev);

@@ -105,9 +105,9 @@ static int pvr_mips_boot_mcu(struct lgpu_device *ldev)
 	pvr_w32(ldev, PVR_CR_SLC_CTRL_MISC, 0x00000201U);
 	pvr_w64(ldev, PVR_CR_AXI_ACE_LITE_CONFIG, PVR_AXI_ACE_LITE_DEFAULT);
 
-	/* Enable MIPS-to-Host wrapper IRQ and set regbank window 0xBF800000. */
+	/* Enable MIPS-to-Host wrapper IRQ and set regbank physical window 0x1F800000 (kseg1 0xBF800000). */
 	pvr_w32(ldev, 0x08A0U, 1U);
-	pvr_w32(ldev, PVR_CR_MIPS_WRAPPER_CONFIG, 0x0001BF80U);
+	pvr_w32(ldev, PVR_CR_MIPS_WRAPPER_CONFIG, 0x00011F80U);
 
 	/* REMAP1: 0x1FC00000 (64 KB, pow2=16) -> code_dma (kseg1 0xBFC00000). */
 	pvr_w64(ldev, PVR_CR_MIPS_ADDR_REMAP1_CFG1, 0x1FC00000ULL | 1ULL);
