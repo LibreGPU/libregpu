@@ -55,6 +55,7 @@ struct lgpu_device {
 int  lgpu_core_probe(struct platform_device *pdev, const struct lgpu_transport_ops *ops);
 void lgpu_core_remove(struct platform_device *pdev);
 irqreturn_t lgpu_core_irq_handler(int irq, void *data);
+int  lgpu_get_devfreq_status(struct lgpu_device *ldev, u64 *busy_time, u64 *total_time);
 
 extern const struct lgpu_transport_ops lgpu_pvr_mips_transport;
 

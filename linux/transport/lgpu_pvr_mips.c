@@ -16,7 +16,7 @@
 #include "../lgpu_drv.h"
 
 #define PVR_FW_NAME                     "libregpu/libregpu_rogue_36.56.104.183.bin"
-#define PVR_CODE_BUF_SIZE               SZ_16K
+#define PVR_CODE_BUF_SIZE               SZ_64K
 
 #define PVR_CR_CLK_CTRL                 0x0000U
 #define PVR_CR_SOFT_RESET               0x0100U
@@ -109,9 +109,9 @@ static int pvr_mips_boot_mcu(struct lgpu_device *ldev)
 	pvr_w32(ldev, 0x08A0U, 1U);
 	pvr_w32(ldev, PVR_CR_MIPS_WRAPPER_CONFIG, 0x0001BF80U);
 
-	/* REMAP1: 0x1FC00000 (4 KB, pow2=12) -> code_dma (kseg1 0xBFC00000). */
+	/* REMAP1: 0x1FC00000 (64 KB, pow2=16) -> code_dma (kseg1 0xBFC00000). */
 	pvr_w64(ldev, PVR_CR_MIPS_ADDR_REMAP1_CFG1, 0x1FC00000ULL | 1ULL);
-	pvr_w64(ldev, PVR_CR_MIPS_ADDR_REMAP1_CFG2, (ldev->code_dma & 0x000000FFFFFFF000ULL) | 12ULL);
+	pvr_w64(ldev, PVR_CR_MIPS_ADDR_REMAP1_CFG2, (ldev->code_dma & 0x000000FFFFFFF000ULL) | 16ULL);
 
 	/* REMAP2: 0x1FC10000 (16 KB, pow2=14) -> shm_dma (kseg1 0xBFC10000). */
 	pvr_w64(ldev, PVR_CR_MIPS_ADDR_REMAP2_CFG1, 0x1FC10000ULL | 1ULL);

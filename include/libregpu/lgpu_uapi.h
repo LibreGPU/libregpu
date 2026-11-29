@@ -46,6 +46,10 @@ struct drm_lgpu_get_info {
 	__u64 jobs_completed;
 	__u64 faults_count;
 	struct lgpu_limits limits;
+	__u64 busy_cycles_3d;
+	__u64 busy_cycles_2d;
+	__u64 busy_cycles_compute;
+	__u64 total_cycles;
 };
 
 struct drm_lgpu_bo_create {

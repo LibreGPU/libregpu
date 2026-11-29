@@ -143,6 +143,37 @@ static int lgpu_submit_cmd(struct lgpu_device *ldev, const struct lgpu_cmd *cmd)
 	return 0;
 }
 
+int lgpu_get_devfreq_status(struct lgpu_device *ldev, u64 *busy_time, u64 *total_time)
+{
+	u64 busy_3d, busy_2d, busy_compute, busy, total;
+
+	if (!ldev || !ldev->cb || READ_ONCE(ldev->cb->magic) != LGPU_ABI_MAGIC)
+		return -ENODEV;
+
+	busy_3d      = ((u64)READ_ONCE(ldev->cb->reserved3[1]) << 32) |
+		       READ_ONCE(ldev->cb->reserved3[0]);
+	busy_2d      = ((u64)READ_ONCE(ldev->cb->reserved3[3]) << 32) |
+		       READ_ONCE(ldev->cb->reserved3[2]);
+	busy_compute = ((u64)READ_ONCE(ldev->cb->reserved3[5]) << 32) |
+		       READ_ONCE(ldev->cb->reserved3[4]);
+	total        = ((u64)READ_ONCE(ldev->cb->reserved3[7]) << 32) |
+		       READ_ONCE(ldev->cb->reserved3[6]);
+
+	busy = busy_3d + busy_2d + busy_compute;
+	if (!total) {
+		busy  = READ_ONCE(ldev->cb->jobs_completed);
+		total = READ_ONCE(ldev->cb->heartbeat);
+		if (total < busy)
+			total = busy;
+	}
+
+	if (busy_time)
+		*busy_time = busy;
+	if (total_time)
+		*total_time = total;
+	return 0;
+}
+
 static int lgpu_ioctl_get_info(struct drm_device *drm, void *data, struct drm_file *file)
 {
 	struct lgpu_device *ldev = container_of(drm, struct lgpu_device, drm);
@@ -152,22 +183,32 @@ static int lgpu_ioctl_get_info(struct drm_device *drm, void *data, struct drm_fi
 	if (!ldev->cb || READ_ONCE(ldev->cb->magic) != LGPU_ABI_MAGIC)
 		return -ENODEV;
 
-	info->abi_major      = READ_ONCE(ldev->cb->abi_major);
-	info->abi_minor      = READ_ONCE(ldev->cb->abi_minor);
-	info->vendor_id      = READ_ONCE(ldev->cb->vendor_id);
-	info->arch_id        = READ_ONCE(ldev->cb->arch_id);
-	info->device_id      = READ_ONCE(ldev->cb->device_id);
-	info->caps_engines   = READ_ONCE(ldev->cb->caps_engines);
-	info->caps_features  = READ_ONCE(ldev->cb->caps_features);
-	info->fw_version     = READ_ONCE(ldev->cb->fw_version);
-	info->fw_state       = READ_ONCE(ldev->cb->fw_state);
-	info->num_cores      = READ_ONCE(ldev->cb->num_cores);
-	info->va_bits        = READ_ONCE(ldev->cb->va_bits);
-	info->pa_bits        = READ_ONCE(ldev->cb->pa_bits);
-	info->heartbeat      = READ_ONCE(ldev->cb->heartbeat);
-	info->jobs_completed = READ_ONCE(ldev->cb->jobs_completed);
-	info->faults_count   = READ_ONCE(ldev->cb->faults_count);
-	info->limits         = ldev->cb->limits;
+	info->abi_major           = READ_ONCE(ldev->cb->abi_major);
+	info->abi_minor           = READ_ONCE(ldev->cb->abi_minor);
+	info->vendor_id           = READ_ONCE(ldev->cb->vendor_id);
+	info->arch_id             = READ_ONCE(ldev->cb->arch_id);
+	info->device_id           = READ_ONCE(ldev->cb->device_id);
+	info->caps_engines        = READ_ONCE(ldev->cb->caps_engines);
+	info->caps_features       = READ_ONCE(ldev->cb->caps_features);
+	info->fw_version          = READ_ONCE(ldev->cb->fw_version);
+	info->fw_state            = READ_ONCE(ldev->cb->fw_state);
+	info->num_cores           = READ_ONCE(ldev->cb->num_cores);
+	info->va_bits             = READ_ONCE(ldev->cb->va_bits);
+	info->pa_bits             = READ_ONCE(ldev->cb->pa_bits);
+	info->heartbeat           = READ_ONCE(ldev->cb->heartbeat);
+	info->jobs_completed      = READ_ONCE(ldev->cb->jobs_completed);
+	info->faults_count        = READ_ONCE(ldev->cb->faults_count);
+	info->limits              = ldev->cb->limits;
+	info->busy_cycles_3d      = ((u64)READ_ONCE(ldev->cb->reserved3[1]) << 32) |
+				    READ_ONCE(ldev->cb->reserved3[0]);
+	info->busy_cycles_2d      = ((u64)READ_ONCE(ldev->cb->reserved3[3]) << 32) |
+				    READ_ONCE(ldev->cb->reserved3[2]);
+	info->busy_cycles_compute = ((u64)READ_ONCE(ldev->cb->reserved3[5]) << 32) |
+				    READ_ONCE(ldev->cb->reserved3[4]);
+	info->total_cycles        = ((u64)READ_ONCE(ldev->cb->reserved3[7]) << 32) |
+				    READ_ONCE(ldev->cb->reserved3[6]);
+	if (!info->total_cycles)
+		info->total_cycles = info->heartbeat;
 	return 0;
 }
 

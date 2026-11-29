@@ -44,7 +44,7 @@ CFLAGS  := -std=c11 $(COMMON_FLAGS)
 ASFLAGS := $(COMMON_FLAGS)
 LDFLAGS := -EL -nostdlib --gc-sections -T lgpu_rogue_mips.ld
 
-OBJS := pvr_boot.o lgpu_core.o pvr_backend.o pvr_main.o
+OBJS := pvr_boot.o lgpu_core.o pvr_backend.o pvr_hw_init.o pvr_engines.o pvr_hwr_irq.o pvr_main.o
 ELF  := $(TARGET_ELF)
 BIN  := $(basename $(TARGET_ELF)).bin
 
@@ -64,6 +64,15 @@ lgpu_core.o: $(COM_DIR)/lgpu_core.c $(COM_DIR)/lgpu_core.h $(INC_DIR)/libregpu/l
 	$(CC) $(CFLAGS) -c $< -o $@
 
 pvr_backend.o: $(SRC_DIR)/pvr_backend.c $(SRC_DIR)/pvr_backend.h $(SRC_DIR)/pvr_regs.h $(COM_DIR)/lgpu_core.h
+	$(CC) $(CFLAGS) -c $< -o $@
+
+pvr_hw_init.o: $(SRC_DIR)/pvr_hw_init.c $(SRC_DIR)/pvr_hw_init.h $(SRC_DIR)/pvr_regs.h
+	$(CC) $(CFLAGS) -c $< -o $@
+
+pvr_engines.o: $(SRC_DIR)/pvr_engines.c $(SRC_DIR)/pvr_engines.h $(SRC_DIR)/pvr_regs.h
+	$(CC) $(CFLAGS) -c $< -o $@
+
+pvr_hwr_irq.o: $(SRC_DIR)/pvr_hwr_irq.c $(SRC_DIR)/pvr_hwr_irq.h $(SRC_DIR)/pvr_regs.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
 pvr_main.o: $(SRC_DIR)/pvr_main.c $(SRC_DIR)/pvr_backend.h $(SRC_DIR)/pvr_regs.h $(COM_DIR)/lgpu_core.h
