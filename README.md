@@ -35,6 +35,12 @@ make dist           # Package release binaries, SHA256SUMS, and WHENCE.snippet
 
 See [`docs/VERSIONING_AND_REPRODUCIBLE_BUILDS.md`](docs/VERSIONING_AND_REPRODUCIBLE_BUILDS.md) for versioning rules, container builds, and the `linux-firmware` release checklist.
 
+## Clean-Room Provenance
+
+- Charter: [`CHARTER.md`](CHARTER.md)
+- Top-level provenance ledger: [`audit/provenance_ledger.md`](audit/provenance_ledger.md)
+- Drop-in PowerVR firmware two-wall audit ledger: [`firmware/powervr/rogue_mips_compat/audit/provenance_ledger.md`](firmware/powervr/rogue_mips_compat/audit/provenance_ledger.md)
+
 ## License
 
 Licensed under the GNU General Public License v3.0 or later (`GPL-3.0-or-later`). See [`LICENSE`](LICENSE).
