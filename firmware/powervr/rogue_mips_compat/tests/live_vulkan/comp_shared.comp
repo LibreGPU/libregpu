@@ -1,0 +1,16 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) readonly buffer InBuf { uint in_data[]; };
+layout(set = 0, binding = 1) writeonly buffer OutBuf { uint out_sum[]; };
+shared uint sdata[64];
+void main() {
+    uint lid = gl_LocalInvocationID.x;
+    uint gid = gl_GlobalInvocationID.x;
+    sdata[lid] = in_data[gid];
+    barrier();
+    for (uint s = 32u; s > 0u; s >>= 1u) {
+        if (lid < s) sdata[lid] += sdata[lid + s];
+        barrier();
+    }
+    if (lid == 0u) out_sum[gl_WorkGroupID.x] = sdata[0];
+}

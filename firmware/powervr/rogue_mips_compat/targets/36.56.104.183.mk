@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-2.0-only OR MIT
+#
+# Target configuration: PowerVR BXM-4-64 MC1 (BVNC 36.56.104.183)
+# Known SoCs: Allwinner A733 (Orange Pi 4 Pro)
+
+TARGET_BVNC       := 36.56.104.183
+TARGET_NAME       := PowerVR BXM-4-64 MC1
+TARGET_FW         := rogue_36.56.104.183_v1.fw
+TARGET_CFLAGS     := \
+	-DFW_TARGET_BVNC_B=36 \
+	-DFW_TARGET_BVNC_V=56 \
+	-DFW_TARGET_BVNC_N=104 \
+	-DFW_TARGET_BVNC_C=183 \
+	-DFW_NUM_CLUSTERS=1 \
+	-DFW_PHYS_BUS_WIDTH=40
+TARGET_PACK_FLAGS :=

@@ -29,12 +29,17 @@ HWR_TEST_SRCS := \
 	tests/test_pvr_hwr_telemetry.c \
 	firmware/powervr/rogue_mips/src/pvr_hwr_irq.c
 
-.PHONY: all firmware test clean
+.PHONY: all firmware firmware-neutral firmware-compat test clean
 
 all: firmware
 
-firmware:
+firmware: firmware-neutral firmware-compat
+
+firmware-neutral:
 	$(MAKE) -C firmware/powervr/rogue_mips/build all-targets
+
+firmware-compat:
+	$(MAKE) -C firmware/powervr/rogue_mips_compat/build all-targets
 
 $(TEST_BIN): $(TEST_SRCS) include/libregpu/lgpu_abi.h firmware/common/lgpu_core.h
 	$(HOSTCC) $(HOST_CFLAGS) $(TEST_SRCS) -o $@
@@ -53,7 +58,9 @@ test: firmware $(TEST_BIN) $(COMP_TEST_BIN) $(ENG_TEST_BIN) $(HWR_TEST_BIN)
 	./$(COMP_TEST_BIN)
 	./$(ENG_TEST_BIN)
 	./$(HWR_TEST_BIN)
+	$(MAKE) -C firmware/powervr/rogue_mips_compat/build test
 
 clean:
 	$(MAKE) -C firmware/powervr/rogue_mips/build clean
+	$(MAKE) -C firmware/powervr/rogue_mips_compat/build clean
 	rm -f $(TEST_BIN) $(COMP_TEST_BIN) $(ENG_TEST_BIN) $(HWR_TEST_BIN)

@@ -11,23 +11,25 @@ LibreGPU defines a thin, vendor-neutral control-plane ABI between host OS driver
 ## Repository Layout
 
 ```text
-spec/                 Vendor-neutral control-plane ABI specifications
-include/libregpu/     Shared C ABI headers (firmware, Linux DRM, Mesa)
-firmware/             Open-source GPU MCU firmware backends
-  powervr/rogue_mips/ PowerVR Rogue MIPS (BXM-4-64 MC1, BVNC 36.56.104.183)
-linux/                Unified Linux DRM kernel driver + transport shims
-tests/                Host ABI/unit tests and live-silicon test suites
+spec/                         Vendor-neutral control-plane ABI specifications
+include/libregpu/             Shared C ABI headers (firmware, Linux DRM, Mesa)
+firmware/
+  common/                     Shared vendor-neutral MCU scheduler & ring core
+  powervr/rogue_mips/         Vendor-neutral PowerVR Rogue MIPS firmware (libregpu_rogue_<bvnc>.bin)
+  powervr/rogue_mips_compat/  Drop-in upstream-ABI PowerVR Rogue MIPS firmware (rogue_<bvnc>_v1.fw)
+linux/                        Unified vendor-neutral Linux DRM driver (libregpu.ko)
+mesa/                         Mesa winsys/libregpu backend
+tests/                        Host ABI/unit tests
 ```
 
 ## Quick Start
 
 ```bash
-make test
+make                # Build both vendor-neutral and vendor-compatible firmwares
+make firmware-neutral
+make firmware-compat
+make test           # Run all 82 host tests (25 vendor-neutral + 57 vendor-compatible)
 ```
-
-## Related Repositories
-
-- [`LibreGPU/libregpu-vendor`](https://github.com/LibreGPU/libregpu-vendor): Drop-in firmware implementing existing upstream Linux DRM vendor ABIs.
 
 ## License
 
