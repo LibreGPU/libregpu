@@ -7,6 +7,14 @@
 #   make all-targets              # Build all targets in ../targets/*.mk
 #   make test                     # Build and run all host unit tests
 
+ROOT_DIR    := ../../../..
+VERSION_STR := $(strip $(shell cat $(ROOT_DIR)/VERSION 2>/dev/null || echo 1.0.0))
+VER_PARTS   := $(subst ., ,$(VERSION_STR))
+VER_MAJOR   := $(word 1,$(VER_PARTS))
+VER_MINOR   := $(word 2,$(VER_PARTS))
+VER_PATCH   := $(word 3,$(VER_PARTS))
+FW_BUILD    ?= $(shell expr $(VER_MAJOR) \* 10000 + $(VER_MINOR) \* 100 + $(VER_PATCH))
+
 TARGET  ?= 36.56.104.183
 TGT_DIR := ../targets
 ALL_TARGETS := $(basename $(notdir $(wildcard $(TGT_DIR)/*.mk)))
@@ -21,6 +29,11 @@ PYTEST  := pytest
 
 SRC_DIR := ../src
 TST_DIR := ../tests
+
+REPRO_FLAGS := \
+	-fno-ident \
+	-ffile-prefix-map=$(abspath $(ROOT_DIR))=. \
+	-frandom-seed=libregpu
 
 COMMON_FLAGS := \
 	-march=mips32r2 \
@@ -40,12 +53,13 @@ COMMON_FLAGS := \
 	-Werror \
 	-ffunction-sections \
 	-fdata-sections \
+	$(REPRO_FLAGS) \
 	$(TARGET_CFLAGS)
 
 CFLAGS      := -std=c11 $(COMMON_FLAGS)
 CFLAGS_HOT  := -std=c11 $(filter-out -Os,$(COMMON_FLAGS)) -O2
 ASFLAGS     := $(COMMON_FLAGS)
-LDFLAGS     := -EL -nostdlib --gc-sections -T open_rgx_fw.ld
+LDFLAGS     := -EL -nostdlib --gc-sections --build-id=none -T open_rgx_fw.ld
 HOST_CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -DFW_HOST_TEST $(TARGET_CFLAGS) -I$(SRC_DIR)
 
 OBJS := boot.o exceptions.o fast_ops.o tlb.o irq.o kccb.o mmu_bif.o power_hwr.o cdm.o render.o sched.o init.o main.o
@@ -125,7 +139,7 @@ $(ELF): $(OBJS) open_rgx_fw.ld
 	$(LD) $(LDFLAGS) $(OBJS) -o $@
 
 $(FW): $(ELF) pack_v3_fw.py
-	$(PYTHON) pack_v3_fw.py $(TARGET_PACK_FLAGS) $(ELF) $@
+	$(PYTHON) pack_v3_fw.py $(TARGET_PACK_FLAGS) --build $(FW_BUILD) $(ELF) $@
 
 $(HOST_TEST_01): $(HOST_TEST_01_SRCS) $(TST_DIR)/mock_hw.h $(SRC_DIR)/fw_abi.h $(SRC_DIR)/mmio.h
 	$(HOSTCC) $(HOST_CFLAGS) $(HOST_TEST_01_SRCS) -o $@

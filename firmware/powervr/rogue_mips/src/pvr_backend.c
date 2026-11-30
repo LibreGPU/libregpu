@@ -10,6 +10,16 @@
 #include "pvr_engines.h"
 #endif
 
+#ifndef LGPU_VERSION_MAJOR
+#define LGPU_VERSION_MAJOR 1U
+#endif
+#ifndef LGPU_VERSION_MINOR
+#define LGPU_VERSION_MINOR 0U
+#endif
+#ifndef LGPU_VERSION_PATCH
+#define LGPU_VERSION_PATCH 0U
+#endif
+
 #ifndef LGPU_PVR_BVNC_B
 #define LGPU_PVR_BVNC_B 36ULL
 #endif
@@ -227,7 +237,9 @@ static int pvr_hw_init(volatile struct lgpu_control_block *cb)
 			 ((uint64_t)LGPU_PVR_BVNC_V << 32) |
 			 ((uint64_t)LGPU_PVR_BVNC_N << 16) |
 			  (uint64_t)LGPU_PVR_BVNC_C;
-	cb->fw_version = (1U << 16) | (0U << 8) | 0U;
+	cb->fw_version = ((uint32_t)LGPU_VERSION_MAJOR << 16) |
+			 ((uint32_t)LGPU_VERSION_MINOR << 8) |
+			  (uint32_t)LGPU_VERSION_PATCH;
 	cb->num_cores  = LGPU_PVR_NUM_CLUSTERS;
 	cb->va_bits    = 40U;
 	cb->pa_bits    = 40U;

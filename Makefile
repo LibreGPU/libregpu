@@ -29,7 +29,7 @@ HWR_TEST_SRCS := \
 	tests/test_pvr_hwr_telemetry.c \
 	firmware/powervr/rogue_mips/src/pvr_hwr_irq.c
 
-.PHONY: all firmware firmware-neutral firmware-compat test clean
+.PHONY: all firmware firmware-neutral firmware-compat test dist verify-repro version clean
 
 all: firmware
 
@@ -60,7 +60,16 @@ test: firmware $(TEST_BIN) $(COMP_TEST_BIN) $(ENG_TEST_BIN) $(HWR_TEST_BIN)
 	./$(HWR_TEST_BIN)
 	$(MAKE) -C firmware/powervr/rogue_mips_compat/build test
 
+dist:
+	./scripts/make_dist.sh
+
+verify-repro:
+	./scripts/verify_repro.sh
+
+version:
+	@cat VERSION
+
 clean:
 	$(MAKE) -C firmware/powervr/rogue_mips/build clean
 	$(MAKE) -C firmware/powervr/rogue_mips_compat/build clean
-	rm -f $(TEST_BIN) $(COMP_TEST_BIN) $(ENG_TEST_BIN) $(HWR_TEST_BIN)
+	rm -rf dist $(TEST_BIN) $(COMP_TEST_BIN) $(ENG_TEST_BIN) $(HWR_TEST_BIN)

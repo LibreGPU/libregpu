@@ -17,4 +17,5 @@ tests/test_lgpu_compositor
 tests/test_pvr_engines
 tests/test_pvr_hwr_telemetry
 firmware/powervr/rogue_mips_compat/build/test_*
+dist/
 *.map

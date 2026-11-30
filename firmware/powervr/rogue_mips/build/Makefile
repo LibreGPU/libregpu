@@ -2,6 +2,13 @@
 #
 # Build system for LibreGPU vendor-neutral PowerVR Rogue MIPS firmware.
 
+ROOT_DIR    := ../../../..
+VERSION_STR := $(strip $(shell cat $(ROOT_DIR)/VERSION 2>/dev/null || echo 1.0.0))
+VER_PARTS   := $(subst ., ,$(VERSION_STR))
+VER_MAJOR   := $(word 1,$(VER_PARTS))
+VER_MINOR   := $(word 2,$(VER_PARTS))
+VER_PATCH   := $(word 3,$(VER_PARTS))
+
 TARGET      ?= 36.56.104.183
 TGT_DIR     := ../targets
 ALL_TARGETS := $(basename $(notdir $(wildcard $(TGT_DIR)/*.mk)))
@@ -16,6 +23,11 @@ HOSTCC  := gcc
 INC_DIR := ../../../../include
 COM_DIR := ../../../common
 SRC_DIR := ../src
+
+REPRO_FLAGS := \
+	-fno-ident \
+	-ffile-prefix-map=$(abspath $(ROOT_DIR))=. \
+	-frandom-seed=libregpu
 
 COMMON_FLAGS := \
 	-march=mips32r2 \
@@ -35,6 +47,10 @@ COMMON_FLAGS := \
 	-Werror \
 	-ffunction-sections \
 	-fdata-sections \
+	$(REPRO_FLAGS) \
+	-DLGPU_VERSION_MAJOR=$(VER_MAJOR)U \
+	-DLGPU_VERSION_MINOR=$(VER_MINOR)U \
+	-DLGPU_VERSION_PATCH=$(VER_PATCH)U \
 	-I$(INC_DIR) \
 	-I$(COM_DIR) \
 	-I$(SRC_DIR) \
@@ -42,7 +58,7 @@ COMMON_FLAGS := \
 
 CFLAGS  := -std=c11 $(COMMON_FLAGS)
 ASFLAGS := $(COMMON_FLAGS)
-LDFLAGS := -EL -nostdlib --gc-sections -T lgpu_rogue_mips.ld
+LDFLAGS := -EL -nostdlib --gc-sections --build-id=none -T lgpu_rogue_mips.ld
 
 OBJS := pvr_boot.o lgpu_core.o pvr_backend.o pvr_hw_init.o pvr_engines.o pvr_hwr_irq.o pvr_main.o
 ELF  := $(TARGET_ELF)

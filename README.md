@@ -29,7 +29,11 @@ make                # Build both vendor-neutral and vendor-compatible firmwares
 make firmware-neutral
 make firmware-compat
 make test           # Run all 82 host tests (25 vendor-neutral + 57 vendor-compatible)
+make verify-repro   # Verify bit-for-bit reproducible builds
+make dist           # Package release binaries, SHA256SUMS, and WHENCE.snippet
 ```
+
+See [`docs/VERSIONING_AND_REPRODUCIBLE_BUILDS.md`](docs/VERSIONING_AND_REPRODUCIBLE_BUILDS.md) for versioning rules, container builds, and the `linux-firmware` release checklist.
 
 ## License
 
